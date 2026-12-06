@@ -4,6 +4,7 @@ import yaml
 import sys
 
 from ecmwf import EcmwfApi
+from ecmwf_maps import EcmwfMaps
 from bot import PlotBot
 from logger_config import logger
 from db import Database
@@ -31,11 +32,18 @@ def main():
 
     ecmwf = EcmwfApi(station_config)
 
+    with open('maps.yaml', 'r') as file:
+        maps = EcmwfMaps(yaml.safe_load(file))
+
     config_file = 'config.yml'
 
     db = Database(config_file)
 
-    bot = PlotBot(config_file, station_config, db=db, ecmwf=ecmwf)
+    bot = PlotBot(config_file,
+                  station_config,
+                  db=db,
+                  ecmwf=ecmwf,
+                  maps=maps)
     bot.start()
 
     # we only end up here if the bot had an error

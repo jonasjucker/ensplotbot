@@ -1,5 +1,9 @@
+import asyncio
+from pathlib import Path
+
 import yaml
-from telegram import ReplyKeyboardMarkup, Update, ReplyKeyboardRemove
+from telegram import (ReplyKeyboardMarkup, Update, ReplyKeyboardRemove,
+                      InputMediaVideo)
 from telegram.ext import (CommandHandler, MessageHandler, Application, filters,
                           ConversationHandler, CallbackContext, ContextTypes)
 
@@ -9,12 +13,18 @@ from constants import (TIMEOUT_IN_SEC, STATION_SELECT_ONE_TIME,
                        STATION_SELECT_SUBSCRIBE, ONE_TIME, SUBSCRIBE,
                        UNSUBSCRIBE, VALID_SUMMARY_INTERVALS,
                        BOT_JOBQUEUE_DELAY, BOT_DEFAULT_USER_ID,
-                       BOT_MAX_RESCHEDULE_TIME)
+                       BOT_MAX_RESCHEDULE_TIME, MAPS_REFRESH_INTERVAL,
+                       MAPS_MAX_RESCHEDULE_TIME)
 
 
 class PlotBot:
 
-    def __init__(self, config_file, station_config, db=None, ecmwf=None):
+    def __init__(self,
+                 config_file,
+                 station_config,
+                 db=None,
+                 ecmwf=None,
+                 maps=None):
 
         self._config = yaml.safe_load(open(config_file))
         self._admin_ids = self._config['bot'].get('admin_ids', [])
@@ -22,6 +32,8 @@ class PlotBot:
             self._config['bot']['token']).build()
         self._db = db
         self._ecmwf = ecmwf
+        self._maps = maps
+        self._maps_refresh_task = None
         self._station_names = sorted(
             [station["name"] for station in station_config])
         self._region_of_stations = {
@@ -41,7 +53,7 @@ class PlotBot:
                                              ")$")
         # filter for all commands of bot
         self._filter_all_commands = filters.Regex(
-            "^(/locations|/subscribe|/unsubscribe|/plots|/help|/cancel|/start|/stats)$"
+            "^(/locations|/subscribe|/unsubscribe|/plots|/help|/cancel|/start|/stats|/maps|/subscribe_maps|/unsubscribe_maps)$"
         )
 
         # filter for meaningful messages that are explicitly handled by the bot
@@ -54,6 +66,12 @@ class PlotBot:
         self.app.add_handler(CommandHandler('stats', self._stats))
         self.app.add_handler(
             CommandHandler('locations', self._overview_locations))
+        if self._maps is not None:
+            self.app.add_handler(CommandHandler('maps', self._request_maps))
+            self.app.add_handler(
+                CommandHandler('subscribe_maps', self._subscribe_maps))
+            self.app.add_handler(
+                CommandHandler('unsubscribe_maps', self._unsubscribe_maps))
 
         # add help handler for all other messages
         self.app.add_handler(
@@ -130,6 +148,18 @@ class PlotBot:
             interval=30,
             name='broadcast',
         )
+        if self._maps is not None:
+            self.app.job_queue.run_repeating(
+                self._refresh_maps,
+                first=5,
+                interval=MAPS_REFRESH_INTERVAL,
+                name='refresh maps',
+            )
+            self.app.job_queue.run_repeating(
+                self._broadcast_maps,
+                interval=30,
+                name='broadcast maps',
+            )
 
     async def _override_basetime(self, context: CallbackContext):
         self._ecmwf.override_base_time_from_init()
@@ -201,6 +231,13 @@ class PlotBot:
             f"_Unique subscribers: {unique_subscribers}_")
         activity_summary_text.append('')
 
+        if self._maps is not None:
+            map_subscribers = self._db.get_map_subscribers(self._maps.key)
+            activity_summary_text.append('*Map subscriptions*')
+            activity_summary_text.append(
+                f"- {self._maps.name}: {len(map_subscribers)}")
+            activity_summary_text.append('')
+
         activity_summary_text = "\n".join(activity_summary_text)
         await update.message.reply_markdown(activity_summary_text)
 
@@ -229,6 +266,8 @@ class PlotBot:
                     \n- To subscribe type /subscribe. \
                     \n- To request a forecast type /plots. \
                     \n- To unsubscribe type /unsubscribe. \
+                    \n- To get forecast map videos for Central Europe (500 hPa temperature, snowfall, precipitation) type /maps. \
+                    \n- To subscribe for the map videos type /subscribe\\_maps, to unsubscribe type /unsubscribe\\_maps. \
                     \n- To get this message type /help. \
                     \n- To cancel any operation type /cancel. \
                     \n\nAll available commands are also shown in the menu at the bottom of the chat. \
@@ -445,3 +484,122 @@ class PlotBot:
                         await self._send_plots_to_user(plots, station_name,
                                                        user_id)
                     logger.info(f'Broadcasted {station_name}')
+
+    # ---- map videos ----
+
+    async def _refresh_maps(self, context: CallbackContext):
+        # downloading and encoding takes minutes: run it in a background
+        # thread so the bot keeps answering, and never twice at once
+        if self._maps_refresh_task and not self._maps_refresh_task.done():
+            return
+        self._maps_refresh_task = asyncio.create_task(
+            asyncio.to_thread(self._maps.refresh))
+
+    async def _broadcast_maps(self, context: CallbackContext):
+        video_set = self._maps.pending_broadcast()
+        if video_set is None:
+            return
+        # mark first, so a slow broadcast is not started a second time
+        self._maps.mark_broadcasted(video_set.base_time)
+        for user_id in self._db.get_map_subscribers(self._maps.key):
+            await self._send_map_videos(video_set, user_id)
+        logger.info(f'Broadcasted maps of {video_set.base_time}')
+
+    async def _request_maps(self, update: Update, context: CallbackContext):
+        user = update.message.from_user
+        await self._reply_maps_on_the_way(update)
+        self._schedule_map_request(f"maps_one_time_{user.id}", user.id)
+        logger.info(f' {user.first_name} requested maps')
+        self._db.log_activity(
+            activity_type="one-time-request",
+            user_id=user.id,
+            station=f"maps:{self._maps.key}",
+        )
+
+    async def _subscribe_maps(self, update: Update, context: CallbackContext):
+        user = update.message.from_user
+        if user.id in self._db.get_map_subscribers(self._maps.key):
+            await update.message.reply_text(
+                f"You are already subscribed for the {self._maps.name} maps."
+            )
+            return
+        self._db.add_map_subscription(self._maps.key, user.id)
+        await update.message.reply_text(
+            f"You sucessfully subscribed for the {self._maps.name} maps. "
+            "You will get new videos twice a day.")
+        await self._reply_maps_on_the_way(update)
+        self._schedule_map_request(f"maps_subscription_{user.id}", user.id)
+        logger.info(f' {user.first_name} subscribed for maps')
+        self._db.log_activity(
+            activity_type="subscription",
+            user_id=user.id,
+            station=f"maps:{self._maps.key}",
+        )
+
+    async def _unsubscribe_maps(self, update: Update,
+                                context: CallbackContext):
+        user = update.message.from_user
+        if user.id not in self._db.get_map_subscribers(self._maps.key):
+            await update.message.reply_text(
+                f"You are not subscribed for the {self._maps.name} maps.")
+            return
+        self._db.remove_map_subscription(self._maps.key, user.id)
+        await update.message.reply_text(
+            f"Unsubscribed from the {self._maps.name} maps.")
+        logger.info(f' {user.first_name} unsubscribed from maps')
+        self._db.log_activity(
+            activity_type="unsubscription",
+            user_id=user.id,
+            station=f"maps:{self._maps.key}",
+        )
+
+    async def _reply_maps_on_the_way(self, update: Update):
+        if self._maps.latest_videos() is not None:
+            text = "Your map videos are on the way..."
+        else:
+            text = ("The map videos are still being prepared. "
+                    "You will get them as soon as they are ready.")
+        await update.message.reply_text(text,
+                                        reply_markup=ReplyKeyboardRemove())
+
+    def _schedule_map_request(self, job_name, user_id):
+        self.app.job_queue.run_repeating(self._process_map_request,
+                                         first=1,
+                                         interval=60,
+                                         last=MAPS_MAX_RESCHEDULE_TIME,
+                                         name=job_name,
+                                         data=user_id)
+
+    async def _process_map_request(self, context: CallbackContext):
+        video_set = self._maps.latest_videos()
+        if video_set is None:
+            logger.info("Maps not available yet, rescheduling job.")
+            return
+        await self._send_map_videos(video_set, context.job.data)
+        context.job.schedule_removal()
+
+    async def _send_map_videos(self, video_set, user_id):
+        logger.debug(f'Send maps of {video_set.base_time} to user: {user_id}')
+        media = []
+        for video in video_set.videos:
+            file_id = self._maps.file_id(video.path)
+            media.append(
+                InputMediaVideo(
+                    media=file_id if file_id else Path(video.path).read_bytes(),
+                    filename=None if file_id else Path(video.path).name,
+                    caption=video_set.caption(video, self._maps.name),
+                    width=video.width,
+                    height=video.height,
+                    duration=video.duration,
+                    supports_streaming=True,
+                ))
+        try:
+            messages = await self.app.bot.send_media_group(chat_id=user_id,
+                                                           media=media)
+            # reuse the uploaded files for the next users
+            for video, message in zip(video_set.videos, messages):
+                if message.video:
+                    self._maps.remember_file_id(video.path,
+                                                message.video.file_id)
+        except Exception as e:
+            logger.error(f'Error sending maps to user {user_id}: {e}')

@@ -1,0 +1,29 @@
+# Map products from the ECMWF Opencharts API that are turned into videos.
+# Products and their parameters are listed at
+# https://charts.ecmwf.int/opencharts-api/v1/swagger-ui/?package=opencharts&product=<product>
+key: central_europe
+name: Central Europe
+projection: opencharts_central_europe
+# only the 00 and 12 UTC runs reach +240h, the 06 and 18 UTC runs stop at +144h
+run_hours: [0, 12]
+step_interval: 6
+last_step: 240
+fps: 4
+video_width: 1200
+products:
+  - key: t500
+    label: 500 hPa temperature and geopotential
+    product: medium-t-z
+    first_step: 0
+    params:
+      level: 500
+  - key: snowfall
+    label: Snowfall (last 6h)
+    product: medium-snowfall
+    first_step: 6
+  - key: precipitation
+    label: Precipitation (last 6h) and MSLP
+    product: medium-mslp-rain
+    first_step: 6
+    params:
+      interval: 6
