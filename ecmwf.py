@@ -1,219 +1,214 @@
 import datetime
-import retry
-
-import pandas as pd
+import os
+import threading
+import time
 
 from constants import ALL_EPSGRAM, TIME_FORMAT
-from opencharts import get_json, schema_default, download_png
-from location import APILocation
+from location import APILocation, PlotSet
 from logger_config import logger
+from opencharts import (RateLimited, RateLimiter, download_png,
+                        floor_to_run_hour, get_json, is_png, newest_run,
+                        previous_run)
 
 
 class EcmwfApi():
+    """Prefetches the meteograms of all stations.
 
-    def __init__(self, station_config):
+    `refresh()` is blocking and meant to run in a background thread. For the
+    newest run it downloads every meteogram that is not on disk yet:
+    stations in `priority` first, then the others. Each plot is stored as
+    `<data_dir>/<YYYYMMDDHH>/<station>_<epsgram>.png` as soon as it arrives,
+    so a failed attempt only fetches the missing plots next time, also after
+    a restart. A station keeps serving its previous complete run until all
+    plots of the new run are there.
 
-        self._stations = [
-            APILocation(**station_data) for station_data in station_config
+    Asking for a plot's link is also the check whether the run is available.
+    A station that fails waits `retry_delay` seconds. A run that has not
+    worked for any station yet and fails for `failures_until_wait`
+    stations is most likely not published: it is not asked for again
+    during `retry_delay` seconds. So a single broken station doesn't block
+    the others, and an unpublished run costs only a few requests.
+    """
+
+    PRODUCT = 'opencharts_meteogram'
+
+    def __init__(self,
+                 station_config,
+                 data_dir='plots',
+                 limiter=None,
+                 run_hours=(0, 12),
+                 retry_delay=120,
+                 failures_until_wait=3):
+        self._stations = {s['name']: APILocation(**s) for s in station_config}
+        self._data_dir = data_dir
+        self._limiter = limiter if limiter is not None else RateLimiter()
+        self._run_hours = run_hours
+        self._retry_delay = retry_delay
+        self._failures_until_wait = failures_until_wait
+
+        self._refresh_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        # runs that worked for at least one station
+        self._confirmed_runs = set()
+        # run -> time.monotonic() before which it is not tried again
+        self._run_retry_after = {}
+        # run -> stations that failed while the run was not confirmed
+        self._run_failures = {}
+
+    # ---- state shared with the bot (thread safe) ----
+
+    def latest_plots(self, station_name):
+        with self._state_lock:
+            return self._stations[station_name].ready
+
+    def pending_broadcast(self, station_name):
+        with self._state_lock:
+            station = self._stations[station_name]
+            if (station.ready and station.ready.base_time
+                    != station.broadcasted_base_time):
+                return station.ready
+            return None
+
+    def mark_broadcasted(self, station_name, base_time):
+        with self._state_lock:
+            self._stations[station_name].broadcasted_base_time = base_time
+
+    def missing_stations(self, station_names):
+        """Stations of `station_names` that have no plots yet."""
+        with self._state_lock:
+            return [
+                n for n in station_names if self._stations[n].ready is None
+            ]
+
+    # ---- refresh (runs in a background thread) ----
+
+    def refresh(self, priority=(), should_stop=None):
+        """Download missing plots, stations in `priority` first.
+
+        `should_stop` is checked between stations: when it returns True the
+        pass ends early, e.g. to start again with a new priority.
+        """
+        if not self._refresh_lock.acquire(blocking=False):
+            logger.debug('Meteogram refresh already running')
+            return
+        try:
+            if self._limiter.paused:
+                logger.debug('Meteogram refresh paused after rate limit')
+                return
+            newest = self._newest_run()
+            for station in self._ordered(priority):
+                if should_stop and should_stop():
+                    logger.debug('Meteogram refresh interrupted')
+                    return
+                self._update_station(station, newest)
+        except RateLimited as e:
+            self._limiter.pause()
+            logger.warning(
+                f'{e}, pausing requests for {self._limiter.cooldown}s')
+        except Exception as e:
+            logger.warning(f'Meteogram refresh failed: {e}')
+        finally:
+            self._refresh_lock.release()
+
+    def _newest_run(self):
+        try:
+            return newest_run(self.PRODUCT,
+                              self._run_hours,
+                              limiter=self._limiter)
+        except RateLimited:
+            raise
+        except (ValueError, KeyError, StopIteration) as e:
+            # the run is confirmed when its plots are downloaded
+            logger.debug(f'Newest run unknown ({e}), guessing from clock')
+            now = datetime.datetime.now(datetime.timezone.utc)
+            return floor_to_run_hour(now.replace(tzinfo=None), self._run_hours)
+
+    def _ordered(self, priority):
+        stations = [self._stations[n] for n in priority if n in self._stations]
+        seen = {s.name for s in stations}
+        return stations + [
+            s for s in self._stations.values() if s.name not in seen
         ]
-        self._time_format = TIME_FORMAT
-        self._base_time = self._fetch_available_base_time(fallback=True,
-                                                          timeshift=0)
 
-        # for performance reasons we set to base_time from API-schema, can be wrong
-        # so we need to check if it is valid after the init of all stations
-        logger.info('base_time set to {}'.format(self._base_time))
-        for Station in self._stations:
-            Station.base_time = self._base_time
+    def _update_station(self, station, newest):
+        ready = station.ready
+        if ready and ready.base_time >= newest:
+            return
+        if time.monotonic() < station.retry_after:
+            return
+        # without any plots, the previous run is better than nothing
+        candidates = [newest] if ready else [
+            newest, previous_run(newest, self._run_hours)
+        ]
+        for base_time in candidates:
+            if time.monotonic() < self._run_retry_after.get(base_time, 0):
+                continue
+            if self._fetch(station, base_time):
+                self._confirmed_runs.add(base_time)
+                return
+            station.retry_after = time.monotonic() + self._retry_delay
+            if base_time not in self._confirmed_runs:
+                failures = self._run_failures.get(base_time, 0) + 1
+                if failures >= self._failures_until_wait:
+                    # most likely the run is not published yet
+                    self._run_retry_after[base_time] = (time.monotonic() +
+                                                        self._retry_delay)
+                    failures = 0
+                self._run_failures[base_time] = failures
 
-    def override_base_time_from_init(self):
-        for Station in self._stations:
-            latest_run = self._latest_confirmed_run(Station)
-            if latest_run > Station.base_time:
-                logger.info('Overriding {} base_time from {} to {}'.format(
-                    Station.name, Station.base_time, latest_run))
-                Station.upgrade_basetime(latest_run)
-
-    def _first_guess_base_time(self):
-        t_now = datetime.datetime.now()
-        t_now_rounded = pd.Timestamp.now().round(freq='12h').to_pydatetime()
-
-        # rounding ends up in future
-        if t_now <= t_now_rounded:
-            t_now_rounded = t_now_rounded - datetime.timedelta(hours=12)
-
-        latest_run = t_now_rounded.strftime(self._time_format)
-        logger.debug('latest run: {}'.format(latest_run))
-
-        return latest_run
-
-    def upgrade_basetime_global(self):
-        try:
-            new_base_time = self._fetch_available_base_time(fallback=False)
-            if new_base_time != self._base_time:
-                self._base_time = new_base_time
-                logger.info('base_time updated to {}'.format(self._base_time))
-        except ValueError:
-            logger.debug('Upgrading base_time failed, keeping {}'.format(
-                self._base_time))
-            pass
-
-    def _fetch_available_base_time(self, fallback=False, timeshift=0):
-        link = "schema/?product=opencharts_meteogram&package=openchart"
-        try:
-            run = schema_default(self._get_from_API(link, retry=False),
-                                 'opencharts_meteogram', 'base_time')
-        except ValueError:
-            if fallback:
-                run = self._first_guess_base_time()
-            else:
-                raise ValueError('No available base_time found')
-        run_datetime = datetime.datetime.strptime(run, self._time_format)
-        run_datetime -= datetime.timedelta(hours=timeshift)
-        run = run_datetime.strftime(self._time_format)
-        return run
-
-    def _latest_confirmed_run(self, station):
-        # check if forecast for basetime is available for all epsgrams
-        base_time = set()
-        for eps_type in ALL_EPSGRAM:
+    def _fetch(self, station, base_time):
+        paths = [self._plot_path(station, base_time, e) for e in ALL_EPSGRAM]
+        for eps_type, path in zip(ALL_EPSGRAM, paths):
+            if is_png(path):
+                continue
             try:
-                self._get_API_data_for_epsgram(station,
-                                               self._base_time,
-                                               eps_type,
-                                               raise_on_error=True,
-                                               retry=False)
-                base_time.add(self._base_time)
-            except ValueError as e:
-                # base time - 12h should be available
-                base_time_minus_12h = (datetime.datetime.strptime(
-                    self._base_time, self._time_format) -
-                                       datetime.timedelta(hours=12)).strftime(
-                                           self._time_format)
-                base_time.add(base_time_minus_12h)
+                href = self._plot_link(station, base_time, eps_type)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                download_png(href, path)
+            except RateLimited:
+                raise
+            except (ValueError, KeyError, TypeError) as e:
+                logger.debug(f'{station.name} {eps_type} '
+                             f'{base_time:%Y-%m-%d %H}: {e}')
+                return False
 
-        # if there are multiple base_time, take the oldest
-        if len(base_time) > 1:
-            return min(base_time)
-        else:
-            return base_time.pop()
+        with self._state_lock:
+            if station.ready is None and station.broadcasted_base_time is None:
+                # first set after start-up: don't resend to subscribers
+                station.broadcasted_base_time = base_time
+            station.ready = PlotSet(base_time, tuple(paths))
+        logger.info(f'{station.name}: plots ready for run '
+                    f'{base_time:%Y-%m-%d %H} UTC')
+        self._cleanup(station, keep=base_time)
+        return True
 
-    def _get_from_API(self, link, retry=True, raise_on_error=True):
-        if retry:
-            return self._get_from_API_retry(link, raise_on_error)
-        else:
-            return self._get_from_API_no_retry(link, raise_on_error)
+    def _plot_link(self, station, base_time, eps_type):
+        # api_name may already be URL-encoded, so the query is built by hand
+        link = (f'products/{self.PRODUCT}/?epsgram={eps_type}'
+                f'&base_time={base_time.strftime(TIME_FORMAT)}'
+                f'&station_name={station.api_name}'
+                f'&lat={station.lat}&lon={station.lon}')
+        self._limiter.wait()
+        return get_json(link)['data']['link']['href']
 
-    def _get_from_API_no_retry(self, link, raise_on_error=True):
-        return self._get_with_request(link, raise_on_error)
+    def _run_dir(self, base_time):
+        return os.path.join(self._data_dir, f'{base_time:%Y%m%d%H}')
 
-    @retry.retry(tries=10, delay=0.5, logger=None)
-    def _get_from_API_retry(self, link, raise_on_error=True):
-        return self._get_with_request(link, raise_on_error)
+    def _plot_path(self, station, base_time, eps_type):
+        return os.path.join(self._run_dir(base_time),
+                            f'{station.name}_{eps_type}.png')
 
-    def _get_with_request(self, link, raise_on_error=True):
-        return get_json(link, raise_on_error=raise_on_error)
-
-    def _get_API_data_for_epsgram(self,
-                                  station,
-                                  base_time,
-                                  eps_type,
-                                  raise_on_error=True,
-                                  retry=True):
-        link = 'products/opencharts_meteogram/?epsgram={}&base_time={}&station_name={}&lat={}&lon={}'.format(
-            eps_type, base_time, station.api_name, station.lat, station.lon)
-
-        return self._get_from_API(link,
-                                  raise_on_error=raise_on_error,
-                                  retry=retry)
-
-    def _request_epsgram_link_for_station(self, station, eps_type):
-        data = self._get_API_data_for_epsgram(station,
-                                              station.base_time,
-                                              eps_type,
-                                              raise_on_error=True,
-                                              retry=True)
-        return data["data"]["link"]["href"]
-
-    def _save_image_of_station(self, image_api, station, eps_type):
-        return download_png(image_api,
-                            "./{}_{}.png".format(station.name, eps_type))
-
-    def download_plots(self, requested_stations):
-        plots_for_broadcast = {}
-        for Station in self._stations:
-            if Station.name in requested_stations:
-                plots_for_broadcast.update(self._download_plots(Station))
-
-        return plots_for_broadcast
-
-    def upgrade_basetime_stations(self):
-        for Station in self._stations:
-            self._upgrade_basetime_for_station(Station)
-
-    def _upgrade_basetime_for_station(self, station):
-        if self._new_forecast_available(station):
-
-            # base_time for which all epsgrams are available
-            confirmed_base_time = self._latest_confirmed_run(station)
-
-            if confirmed_base_time == self._base_time:
-                logger.debug('base_time for {} updated to {}'.format(
-                    station.name, confirmed_base_time))
-
-                # base_time needs update before fetch
-                # if not updated, bot sends endless plots to users
-                station.upgrade_basetime(confirmed_base_time)
-            else:
-                logger.debug('base_time for {} {} and {} are the same'.format(
-                    station.name, station.base_time, confirmed_base_time))
-
-    def download_latest_plots(self, requested_stations):
-        plots_for_broadcast = {}
-        for Station in self._stations:
-            if Station.name in requested_stations and not Station.has_been_broadcasted:
-                plots = self._download_plots(Station)
-                if plots:
-                    Station.has_been_broadcasted = True
-                    plots_for_broadcast.update(plots)
-
-        return plots_for_broadcast
-
-    def _download_plots(self, Station):
-        plots = {}
-        eps = []
-        if Station.plots_cached:
-            plots[Station.name] = Station.all_plots
-            logger.info(f'{Station.name}: Plots cached')
-        else:
-            logger.info(f'{Station.name}: Fetching plots')
-            try:
-                for type in ALL_EPSGRAM:
-                    image_api = self._request_epsgram_link_for_station(
-                        Station, type)
-                    eps.append(
-                        self._save_image_of_station(image_api, Station, type))
-                plots[Station.name] = eps
-                Station.plots_cached = True
-            except ValueError as e:
-                logger.warning('Could not fetch plots for {}'.format(
-                    Station.name))
-                plots.clear()
-
-        return plots
-
-    def _new_forecast_available(self, Station):
-        return Station.base_time != self._base_time
-
-    def cache_plots(self):
-        uncached = set()
-        for S in self._stations:
-            if not S.plots_cached:
-                uncached.add(S)
-        if uncached:
-            # only pick one element to not block the main thread
-            s = uncached.pop()
-            logger.info(f'Start caching for {s.name}')
-            self._download_plots(s)
-        else:
-            logger.debug(f'All plots cached')
+    def _cleanup(self, station, keep):
+        if not os.path.isdir(self._data_dir):
+            return
+        keep_dir = os.path.basename(self._run_dir(keep))
+        for run_dir in os.listdir(self._data_dir):
+            if run_dir == keep_dir:
+                continue
+            path = os.path.join(self._data_dir, run_dir)
+            for eps_type in ALL_EPSGRAM:
+                plot = os.path.join(path, f'{station.name}_{eps_type}.png')
+                if os.path.exists(plot):
+                    os.remove(plot)
+            if os.path.isdir(path) and not os.listdir(path):
+                os.rmdir(path)

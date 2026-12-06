@@ -12,12 +12,15 @@ I am a Telegram bot that provides ECMWF meteograms for various locations in Swit
 - Unsubscribe from daily forecasts
 - Forecast map videos for Central Europe and Europe (850 hPa temperature, snowfall, precipitation), on request with `/maps` or twice a day with `/subscribe_maps`
 
+## Downloads
+
+Meteograms and map videos are downloaded in a background thread, so the bot keeps answering. Meteograms come first: stations someone is waiting for, then subscribed stations, then all others. Map videos are built after that and paused whenever someone waits for a meteogram.
+
+Every plot is stored on disk as soon as it is downloaded (meteograms in `plots/`, map frames in `maps/`). If a download fails, only the missing plots are fetched on the next attempt, also after a restart. A station or map region keeps serving its previous complete run until the new one is complete.
+
 ## Map videos
 
 For every 00 and 12 UTC run the bot downloads the map products listed in [maps.yaml](maps.yaml) from the [Opencharts API](https://charts.ecmwf.int/opencharts-api/v1/swagger-ui/?package=opencharts), one frame every 6 hours up to +240h, and turns each product into an MP4. The videos are sent to subscribers as soon as the last step of every product is available.
-
-- Frames are kept in `maps/` until their video is encoded. If a download fails, only the missing frames are fetched on the next attempt, also after a restart.
-- Downloading and encoding run in a background thread, so the bot keeps answering in the meantime.
 
 Each region in [maps.yaml](maps.yaml) gets one video per product, and users subscribe per region. To add a region, add an entry to `regions` with one of the API's `projection` values; to add a product, add an entry to `products`. Its name and parameters are listed in the API's [schema](https://charts.ecmwf.int/opencharts-api/v1/swagger-ui/?package=opencharts&product=medium-mslp-wind850) for each product.
 
