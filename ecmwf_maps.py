@@ -229,8 +229,7 @@ class EcmwfMaps:
 
         steps = self.steps(product)
         frames = [self._frame_path(product, base_time, s) for s in steps]
-        missing = [(s, p) for s, p in zip(steps, frames)
-                   if not is_png(p)]
+        missing = [(s, p) for s, p in zip(steps, frames) if not is_png(p)]
 
         if missing:
             logger.info(f'{product.label}: fetching {len(missing)} of '
