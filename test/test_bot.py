@@ -68,8 +68,10 @@ from constants import MAP_ONE_TIME, MAP_SUBSCRIBE, MAP_UNSUBSCRIBE
 from ecmwf_maps import EcmwfMaps, MapVideo, MapVideoSet
 
 MAP_CONFIG = {
-    'step_interval': 6,
-    'last_step': 240,
+    'step_interval':
+    6,
+    'last_step':
+    240,
     'products': [{
         'key': 't850',
         'label': '850 hPa temperature',
@@ -86,12 +88,13 @@ REGIONS = [('central_europe', 'Central Europe'), ('europe', 'Europe')]
 
 
 def make_maps(tmp_path, key, name, ready=True):
-    maps = EcmwfMaps({
-        **MAP_CONFIG, 'key': key,
-        'name': name,
-        'projection': f'opencharts_{key}'
-    },
-                     data_dir=str(tmp_path / key))
+    maps = EcmwfMaps(
+        {
+            **MAP_CONFIG, 'key': key,
+            'name': name,
+            'projection': f'opencharts_{key}'
+        },
+        data_dir=str(tmp_path / key))
     if ready:
         videos = []
         for product in ['t850', 'snowfall']:
@@ -218,8 +221,7 @@ def test_subscribe_maps(map_bot):
 
 
 def test_unsubscribe_maps(map_bot):
-    asyncio.run(
-        map_bot._unsubscribe_maps(make_update('Central Europe'), None))
+    asyncio.run(map_bot._unsubscribe_maps(make_update('Central Europe'), None))
     map_bot._db.remove_map_subscription.assert_called_once_with(
         'central_europe', 42)
 
@@ -236,8 +238,7 @@ def test_request_maps_not_ready_yet(map_bot, tmp_path):
                                             ready=False)
     update = make_update('Europe')
     asyncio.run(map_bot._request_maps(update, None))
-    assert 'still being prepared' in update.message.reply_text.call_args[0][
-        0]
+    assert 'still being prepared' in update.message.reply_text.call_args[0][0]
 
 
 def test_send_map_videos_uploads_once_then_reuses_file_id(map_bot, map_sets):

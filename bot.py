@@ -130,8 +130,8 @@ class PlotBot:
                 ConversationHandler(
                     entry_points=[
                         CommandHandler(command, self._choose_map_region)
-                        for command in ['maps', 'subscribe_maps',
-                                        'unsubscribe_maps']
+                        for command in
+                        ['maps', 'subscribe_maps', 'unsubscribe_maps']
                     ],
                     states={
                         MAP_ONE_TIME: [
@@ -574,8 +574,8 @@ class PlotBot:
                             context: CallbackContext) -> int:
         user = update.message.from_user
         maps = self._map_sets[update.message.text]
-        await self._send_maps_when_ready(update, maps,
-                                         f"maps_one_time_{maps.key}_{user.id}")
+        await self._send_maps_when_ready(
+            update, maps, f"maps_one_time_{maps.key}_{user.id}")
         self._log_map_activity(maps, user, "one-time-request")
         return ConversationHandler.END
 
@@ -604,7 +604,8 @@ class PlotBot:
         return ConversationHandler.END
 
     def _log_map_activity(self, maps, user, activity_type):
-        logger.info(f' {user.first_name}: {activity_type} for {maps.name} maps')
+        logger.info(
+            f' {user.first_name}: {activity_type} for {maps.name} maps')
         self._db.log_activity(
             activity_type=activity_type,
             user_id=user.id,

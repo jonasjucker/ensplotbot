@@ -323,8 +323,10 @@ def test_caption(maps, api):
 
 
 def test_load_map_sets(tmp_path):
-    config = {k: v for k, v in CONFIG.items()
-              if k not in ('key', 'name', 'projection')}
+    config = {
+        k: v
+        for k, v in CONFIG.items() if k not in ('key', 'name', 'projection')
+    }
     config['regions'] = [{
         'key': 'central_europe',
         'name': 'Central Europe',
@@ -346,7 +348,10 @@ def test_load_map_sets(tmp_path):
 def test_rate_limit_pauses_other_regions(tmp_path, api):
     limiter = RateLimiter(min_interval=0)
     central = EcmwfMaps(CONFIG, data_dir=str(tmp_path / 'a'), limiter=limiter)
-    europe = EcmwfMaps({**CONFIG, 'key': 'europe', 'name': 'Europe'},
+    europe = EcmwfMaps({
+        **CONFIG, 'key': 'europe',
+        'name': 'Europe'
+    },
                        data_dir=str(tmp_path / 'b'),
                        limiter=limiter)
     api.rate_limited = True
