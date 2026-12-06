@@ -6,8 +6,9 @@ import time
 from constants import ALL_EPSGRAM, TIME_FORMAT
 from location import APILocation, PlotSet
 from logger_config import logger
-from opencharts import (RateLimited, RateLimiter, download_png, floor_to_run_hour,
-                        get_json, is_png, newest_run, previous_run)
+from opencharts import (RateLimited, RateLimiter, download_png,
+                        floor_to_run_hour, get_json, is_png, newest_run,
+                        previous_run)
 
 
 class EcmwfApi():
@@ -38,10 +39,7 @@ class EcmwfApi():
                  run_hours=(0, 12),
                  retry_delay=120,
                  failures_until_wait=3):
-        self._stations = {
-            s['name']: APILocation(**s)
-            for s in station_config
-        }
+        self._stations = {s['name']: APILocation(**s) for s in station_config}
         self._data_dir = data_dir
         self._limiter = limiter if limiter is not None else RateLimiter()
         self._run_hours = run_hours
@@ -123,8 +121,7 @@ class EcmwfApi():
             # the run is confirmed when its plots are downloaded
             logger.debug(f'Newest run unknown ({e}), guessing from clock')
             now = datetime.datetime.now(datetime.timezone.utc)
-            return floor_to_run_hour(now.replace(tzinfo=None),
-                                     self._run_hours)
+            return floor_to_run_hour(now.replace(tzinfo=None), self._run_hours)
 
     def _ordered(self, priority):
         stations = [self._stations[n] for n in priority if n in self._stations]

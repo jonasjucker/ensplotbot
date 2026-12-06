@@ -95,8 +95,7 @@ class PlotBot:
             ],
             STATION_SELECT_SUBSCRIBE:
             [MessageHandler(regions, self._choose_station)],
-            SUBSCRIBE:
-            [MessageHandler(stations, self._subscribe_for_station)],
+            SUBSCRIBE: [MessageHandler(stations, self._subscribe_for_station)],
             UNSUBSCRIBE:
             [MessageHandler(stations, self._unsubscribe_for_station)],
             ConversationHandler.TIMEOUT:
@@ -207,8 +206,7 @@ class PlotBot:
             return
         waiting = [n for _, kind, n in self._pending if kind == PLOTS]
         priority = waiting + [
-            s for s in self._db.stations_with_subscribers()
-            if s not in waiting
+            s for s in self._db.stations_with_subscribers() if s not in waiting
         ]
         self._meteograms_wanted.clear()
         self._worker_task = asyncio.create_task(
@@ -282,10 +280,8 @@ class PlotBot:
                 continue
             # mark first, so a slow broadcast is not started a second time
             self._ecmwf.mark_broadcasted(station_name, plot_set.base_time)
-            for user_id in self._db.get_subscriptions_by_station(
-                    station_name):
-                await self._send_plots_to_user(plot_set, station_name,
-                                               user_id)
+            for user_id in self._db.get_subscriptions_by_station(station_name):
+                await self._send_plots_to_user(plot_set, station_name, user_id)
             logger.info(f'Broadcasted {station_name}')
 
     async def _broadcast_maps(self):
@@ -507,8 +503,8 @@ class PlotBot:
         await self._send_keyboard(update, self._station_regions, 'region')
         return STATION_SELECT_ONE_TIME
 
-    async def _choose_region_for_subscription(
-            self, update: Update, context: CallbackContext) -> int:
+    async def _choose_region_for_subscription(self, update: Update,
+                                              context: CallbackContext) -> int:
         await self._send_keyboard(update, self._station_regions, 'region')
         return STATION_SELECT_SUBSCRIBE
 
@@ -522,11 +518,11 @@ class PlotBot:
     async def _choose_station(self, update: Update,
                               context: CallbackContext) -> int:
         # only stations the user has not subscribed to yet
-        subscribed = self._db.get_subscriptions_by_user(
-            update.message.chat_id)
+        subscribed = self._db.get_subscriptions_by_user(update.message.chat_id)
         names = [
-            name for name in self._get_station_names_for_region(
-                update.message.text) if name not in subscribed
+            name
+            for name in self._get_station_names_for_region(update.message.text)
+            if name not in subscribed
         ]
         keyboard_sent = await self._send_keyboard(update, names, 'station')
         return SUBSCRIBE if keyboard_sent else ConversationHandler.END

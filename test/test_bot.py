@@ -41,8 +41,10 @@ STATIONS = yaml.safe_load("""
 """)
 
 MAP_CONFIG = {
-    'step_interval': 6,
-    'last_step': 240,
+    'step_interval':
+    6,
+    'last_step':
+    240,
     'products': [{
         'key': 't850',
         'label': '850 hPa temperature',
@@ -119,8 +121,8 @@ def make_maps(tmp_path, key, name, ready=True):
         for product in ['t850', 'snowfall']:
             path = tmp_path / f'{key}_{product}.mp4'
             path.write_bytes(b'fake video')
-            videos.append(
-                MapVideo(product, product, str(path), 1200, 1080, 16))
+            videos.append(MapVideo(product, product, str(path), 1200, 1080,
+                                   16))
         maps._ready = MapVideoSet(RUN, tuple(videos))
     return maps
 
@@ -423,8 +425,7 @@ def test_broadcast_new_run_once(bot, db, ecmwf, telegram):
 def test_send_plots_error_is_logged(bot, ecmwf, telegram):
     ecmwf.make_ready('Bern')
     telegram.send_photo.side_effect = Exception('blocked by user')
-    asyncio.run(
-        bot._send_plots_to_user(ecmwf.latest_plots('Bern'), 'Bern', 1))
+    asyncio.run(bot._send_plots_to_user(ecmwf.latest_plots('Bern'), 'Bern', 1))
 
 
 def test_prefetch_runs_meteograms_then_maps(map_bot, ecmwf, map_sets):
@@ -436,8 +437,7 @@ def test_prefetch_runs_meteograms_then_maps(map_bot, ecmwf, map_sets):
     assert order == ['plots', 'Central Europe', 'Europe']
 
 
-def test_prefetch_skips_maps_when_meteograms_wanted(map_bot, ecmwf,
-                                                    map_sets):
+def test_prefetch_skips_maps_when_meteograms_wanted(map_bot, ecmwf, map_sets):
     order = []
     for maps in map_sets:
         maps.refresh = lambda should_stop, n=maps.name: order.append(n)
