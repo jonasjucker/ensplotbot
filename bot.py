@@ -3,7 +3,7 @@ from pathlib import Path
 
 import yaml
 from telegram import (ReplyKeyboardMarkup, Update, ReplyKeyboardRemove,
-                      InputMediaVideo)
+                      InputMediaVideo, BotCommand)
 from telegram.ext import (CommandHandler, MessageHandler, Application, filters,
                           ConversationHandler, CallbackContext, ContextTypes)
 
@@ -30,7 +30,8 @@ class PlotBot:
         self._config = yaml.safe_load(open(config_file))
         self._admin_ids = self._config['bot'].get('admin_ids', [])
         self.app = Application.builder().token(
-            self._config['bot']['token']).build()
+            self._config['bot']['token']).post_init(
+                self._register_commands).build()
         self._db = db
         self._ecmwf = ecmwf
         # one EcmwfMaps per map region, by name
@@ -56,10 +57,11 @@ class PlotBot:
         # filter for map regions
         self._filter_map_regions = filters.Regex(
             "^(" + "|".join(self._map_sets) + ")$") if self._map_sets else None
-        # filter for all commands of bot
+        # filter for all commands of bot, including the ones not in the menu
+        all_commands = [c for c, _ in self._menu_commands()
+                        ] + ['start', 'stats']
         self._filter_all_commands = filters.Regex(
-            "^(/locations|/subscribe|/unsubscribe|/plots|/help|/cancel|/start|/stats|/maps|/subscribe_maps|/unsubscribe_maps)$"
-        )
+            "^(" + "|".join(f"/{c}" for c in all_commands) + ")$")
 
         # filter for meaningful messages that are explicitly handled by the bot
         # inverse of all filters above
@@ -186,6 +188,36 @@ class PlotBot:
                 interval=30,
                 name='broadcast maps',
             )
+
+    def _menu_commands(self) -> list[tuple[str, str]]:
+        # commands shown in the Telegram menu (/start and /stats are not)
+        commands = [
+            ('plots', 'Get the meteograms for a location'),
+            ('subscribe', 'Get the meteograms for a location twice a day'),
+            ('unsubscribe', 'Stop the meteograms for a location'),
+            ('locations', 'List all available locations'),
+        ]
+        if self._map_sets:
+            commands += [
+                ('maps', 'Get forecast map videos for a region'),
+                ('subscribe_maps',
+                 'Get forecast map videos for a region twice a day'),
+                ('unsubscribe_maps', 'Stop the map videos for a region'),
+            ]
+        commands += [
+            ('help', 'Show what I can do'),
+            ('cancel', 'Cancel the current operation'),
+        ]
+        return commands
+
+    async def _register_commands(self, application: Application):
+        try:
+            await application.bot.set_my_commands(
+                [BotCommand(c, d) for c, d in self._menu_commands()])
+            logger.info('Bot commands registered')
+        except Exception as e:
+            # the bot works without the menu, don't stop the start-up
+            logger.warning(f'Could not register bot commands: {e}')
 
     async def _override_basetime(self, context: CallbackContext):
         self._ecmwf.override_base_time_from_init()

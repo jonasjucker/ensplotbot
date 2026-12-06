@@ -296,3 +296,49 @@ def test_send_map_videos_error_is_logged(map_bot, map_sets):
         # must not raise, otherwise the broadcast stops for everyone
         maps = map_sets[0]
         asyncio.run(map_bot._send_map_videos(maps, maps.latest_videos(), 1))
+
+
+def test_menu_commands_without_maps(bot):
+    commands = [c for c, _ in bot._menu_commands()]
+    assert commands == [
+        'plots', 'subscribe', 'unsubscribe', 'locations', 'help', 'cancel'
+    ]
+
+
+def test_menu_commands_with_maps(map_bot):
+    commands = [c for c, _ in map_bot._menu_commands()]
+    assert {'maps', 'subscribe_maps', 'unsubscribe_maps'} <= set(commands)
+    assert 'stats' not in commands
+    assert 'start' not in commands
+
+
+def test_menu_command_descriptions_fit_telegram_limits(map_bot):
+    for command, description in map_bot._menu_commands():
+        assert 1 <= len(command) <= 32 and command.islower()
+        assert 3 <= len(description) <= 256
+
+
+def test_register_commands(map_bot):
+    send = AsyncMock(return_value=True)
+    with patch.object(ExtBot, 'set_my_commands', send):
+        asyncio.run(map_bot._register_commands(map_bot.app))
+    registered = [c.command for c in send.call_args[0][0]]
+    assert registered == [c for c, _ in map_bot._menu_commands()]
+
+
+def test_register_commands_failure_does_not_raise(map_bot):
+    send = AsyncMock(side_effect=Exception('network down'))
+    with patch.object(ExtBot, 'set_my_commands', send):
+        asyncio.run(map_bot._register_commands(map_bot.app))
+
+
+@pytest.mark.parametrize('text', [
+    '/plots', '/maps', '/subscribe_maps', '/unsubscribe_maps', '/start',
+    '/stats', '/cancel'
+])
+def test_command_filter_knows_all_commands(map_bot, text):
+    assert map_bot._filter_all_commands.pattern.match(text)
+
+
+def test_command_filter_rejects_unknown(map_bot):
+    assert not map_bot._filter_all_commands.pattern.match('/unknown')
