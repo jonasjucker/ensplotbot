@@ -5,6 +5,7 @@ import sys
 
 from ecmwf import EcmwfApi
 from ecmwf_maps import load_map_sets
+from opencharts import RateLimiter
 from bot import PlotBot
 from logger_config import logger
 from db import Database
@@ -30,10 +31,13 @@ def main():
     with open('stations.yaml', 'r') as file:
         station_config = yaml.safe_load(file)
 
-    ecmwf = EcmwfApi(station_config)
+    # meteograms and map videos share the API's request budget
+    limiter = RateLimiter()
+
+    ecmwf = EcmwfApi(station_config, limiter=limiter)
 
     with open('maps.yaml', 'r') as file:
-        maps = load_map_sets(yaml.safe_load(file))
+        maps = load_map_sets(yaml.safe_load(file), limiter=limiter)
 
     config_file = 'config.yml'
 

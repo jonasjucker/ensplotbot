@@ -1,4 +1,5 @@
 """Shared access to the ECMWF Opencharts API."""
+import datetime
 import json
 import os
 import threading
@@ -6,7 +7,7 @@ import time
 
 import requests
 
-from constants import OPENCHARTS_API_URL, OPENCHARTS_TIMEOUT
+from constants import OPENCHARTS_API_URL, OPENCHARTS_TIMEOUT, TIME_FORMAT
 from logger_config import logger
 
 PNG_MAGIC = b'\x89PNG\r\n\x1a\n'
@@ -75,6 +76,43 @@ def schema_default(schema, product, parameter):
     parameters = schema['paths'][f'/products/{product}/']['get']['parameters']
     return next(p['schema']['default'] for p in parameters
                 if p['name'] == parameter)
+
+
+def floor_to_run_hour(base_time, run_hours):
+    """Latest run at or before `base_time` that starts at one of `run_hours`."""
+    base_time = base_time.replace(minute=0, second=0, microsecond=0)
+    while base_time.hour not in run_hours:
+        base_time -= datetime.timedelta(hours=1)
+    return base_time
+
+
+def previous_run(base_time, run_hours):
+    return floor_to_run_hour(base_time - datetime.timedelta(hours=1),
+                             run_hours)
+
+
+# product -> (time.monotonic() of the request, newest base_time)
+_newest_cache = {}
+NEWEST_RUN_TTL = 300  # [s], new runs appear twice a day
+
+
+def newest_run(product, run_hours, package='opencharts', limiter=None):
+    """Newest run of `product` according to the API schema.
+
+    The answer is cached for NEWEST_RUN_TTL seconds, so frequent checks
+    don't use up the API's request budget.
+    """
+    cached = _newest_cache.get(product)
+    if cached and time.monotonic() - cached[0] < NEWEST_RUN_TTL:
+        newest = cached[1]
+    else:
+        if limiter is not None:
+            limiter.wait()
+        schema = get_json('schema/', {'product': product, 'package': package})
+        newest = datetime.datetime.strptime(
+            schema_default(schema, product, 'base_time'), TIME_FORMAT)
+        _newest_cache[product] = (time.monotonic(), newest)
+    return floor_to_run_hour(newest, run_hours)
 
 
 def download_png(href, path):

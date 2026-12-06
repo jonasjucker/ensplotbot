@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 
 from constants import TIME_FORMAT
 from logger_config import logger
-from opencharts import (RateLimited, RateLimiter, get_json, schema_default,
-                        download_png, is_png)
+from opencharts import (RateLimited, RateLimiter, get_json, download_png,
+                        is_png, newest_run, previous_run)
 from video import frames_to_mp4
 
 
@@ -60,7 +60,8 @@ class EcmwfMaps:
                  data_dir='maps',
                  frame_attempts=2,
                  max_failures_per_pass=8,
-                 limiter=None):
+                 limiter=None,
+                 incomplete_retry_delay=300):
         self.key = config['key']
         self.name = config['name']
         self._projection = config['projection']
@@ -73,6 +74,10 @@ class EcmwfMaps:
 
         self._data_dir = data_dir
         self._limiter = limiter if limiter is not None else RateLimiter()
+        self._incomplete_retry_delay = incomplete_retry_delay
+        self._complete_runs = set()
+        # run -> time.monotonic() before which it is not checked again
+        self._incomplete_until = {}
         self._frame_attempts = frame_attempts
         self._max_failures = max_failures_per_pass
 
@@ -112,7 +117,13 @@ class EcmwfMaps:
 
     # ---- refresh (runs in a background thread) ----
 
-    def refresh(self):
+    def refresh(self, should_stop=None):
+        """Build the newest complete run, as far as possible.
+
+        `should_stop` is checked between frames: when it returns True the
+        pass ends early (e.g. to fetch meteograms someone is waiting for)
+        and continues with the missing frames next time.
+        """
         if not self._refresh_lock.acquire(blocking=False):
             logger.debug('Map refresh already running')
             return
@@ -120,7 +131,7 @@ class EcmwfMaps:
             if self._limiter.paused:
                 logger.debug('Map refresh paused after rate limit')
                 return
-            self._refresh()
+            self._refresh(should_stop or (lambda: False))
         except RateLimited as e:
             self._limiter.pause()
             logger.warning(
@@ -130,7 +141,7 @@ class EcmwfMaps:
         finally:
             self._refresh_lock.release()
 
-    def _refresh(self):
+    def _refresh(self, should_stop):
         ready = self.latest_videos()
         base_time = self._latest_complete_run(
             known_complete=ready.base_time if ready else None)
@@ -144,7 +155,7 @@ class EcmwfMaps:
                     f'{base_time:%Y-%m-%d %H} UTC')
         videos = []
         for product in self.products:
-            video = self._build_product(product, base_time)
+            video = self._build_product(product, base_time, should_stop)
             if video is None:
                 break
             videos.append(video)
@@ -166,32 +177,22 @@ class EcmwfMaps:
 
     def _latest_complete_run(self, known_complete=None):
         newest = self._newest_run()
-        previous = self._previous_run(newest)
+        previous = previous_run(newest, self._run_hours)
         for candidate in (newest, previous):
             if candidate == known_complete or self._run_complete(candidate):
                 return candidate
         return None
 
     def _newest_run(self):
-        product = self.products[0].product
-        schema = self._get_json('schema/', {
-            'product': product,
-            'package': 'opencharts'
-        })
-        newest = datetime.datetime.strptime(
-            schema_default(schema, product, 'base_time'), TIME_FORMAT)
-        return self._floor_to_run_hour(newest)
-
-    def _floor_to_run_hour(self, base_time):
-        base_time = base_time.replace(minute=0, second=0, microsecond=0)
-        while base_time.hour not in self._run_hours:
-            base_time -= datetime.timedelta(hours=1)
-        return base_time
-
-    def _previous_run(self, base_time):
-        return self._floor_to_run_hour(base_time - datetime.timedelta(hours=1))
+        return newest_run(self.products[0].product,
+                          self._run_hours,
+                          limiter=self._limiter)
 
     def _run_complete(self, base_time):
+        if base_time in self._complete_runs:
+            return True
+        if time.monotonic() < self._incomplete_until.get(base_time, 0):
+            return False
         for product in self.products:
             try:
                 self._frame_link(product, base_time, self._last_step)
@@ -200,7 +201,10 @@ class EcmwfMaps:
             except ValueError:
                 logger.debug(f'{product.product} not complete for '
                              f'{base_time:%Y-%m-%d %H} UTC')
+                self._incomplete_until[base_time] = (
+                    time.monotonic() + self._incomplete_retry_delay)
                 return False
+        self._complete_runs.add(base_time)
         return True
 
     def steps(self, product):
@@ -218,7 +222,7 @@ class EcmwfMaps:
     def _video_path(self, product, base_time):
         return os.path.join(self._run_dir(base_time), f'{product.key}.mp4')
 
-    def _build_product(self, product, base_time):
+    def _build_product(self, product, base_time, should_stop):
         video_path = self._video_path(product, base_time)
         meta_path = f'{video_path}.json'
         if os.path.exists(video_path) and os.path.exists(meta_path):
@@ -235,6 +239,9 @@ class EcmwfMaps:
             os.makedirs(os.path.dirname(frames[0]), exist_ok=True)
             failures = 0
             for step, path in missing:
+                if should_stop():
+                    logger.info(f'{self.name}: map pass interrupted')
+                    return None
                 try:
                     self._download_frame(product, base_time, step, path)
                 except RateLimited:
@@ -311,10 +318,10 @@ class EcmwfMaps:
                               ignore_errors=True)
 
 
-def load_map_sets(config, data_dir='maps'):
+def load_map_sets(config, data_dir='maps', limiter=None):
     """One EcmwfMaps per region of maps.yaml, all sharing one rate limit."""
     shared = {k: v for k, v in config.items() if k != 'regions'}
-    limiter = RateLimiter()
+    limiter = limiter if limiter is not None else RateLimiter()
     return [
         EcmwfMaps({
             **shared,

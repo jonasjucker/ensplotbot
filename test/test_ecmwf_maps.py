@@ -138,6 +138,7 @@ def maps(tmp_path):
     return EcmwfMaps(CONFIG,
                      data_dir=str(tmp_path / 'maps'),
                      limiter=RateLimiter(min_interval=0),
+                     incomplete_retry_delay=0,
                      frame_attempts=1)
 
 
@@ -147,19 +148,8 @@ def test_steps(maps):
     assert maps.steps(snowfall) == [6, 12, 18, 24]
 
 
-@pytest.mark.parametrize('hour, expected', [(0, 0), (6, 0), (11, 0), (12, 12),
-                                            (18, 12), (23, 12)])
-def test_floor_to_run_hour(maps, hour, expected):
-    base_time = datetime.datetime(2026, 12, 6, hour, 30)
-    assert maps._floor_to_run_hour(base_time).hour == expected
-
-
 def test_newest_run_rounds_06_to_00(maps, api):
     assert maps._newest_run() == RUN_00
-
-
-def test_previous_run(maps):
-    assert maps._previous_run(RUN_00) == RUN_12_PREV
 
 
 def test_frame_link_passes_product_params(maps, api):
@@ -240,8 +230,8 @@ def test_only_missing_frames_are_fetched_again(maps, api):
     t500_steps = [
         step for url, step in api.frame_requests() if 'medium-t-z' in url
     ]
-    # completeness check (+24h) and the one missing frame, nothing else
-    assert sorted(t500_steps) == [12, 24]
+    # only the missing frame: the run is already known to be complete
+    assert t500_steps == [12]
 
 
 def test_incomplete_product_keeps_previous_set(maps, api):
@@ -287,8 +277,8 @@ def test_no_refresh_when_newest_run_is_ready(maps, api):
     maps.refresh()
     api.calls.clear()
     maps.refresh()
-    # only the schema request
-    assert len(api.calls) == 1
+    # the newest run is cached, no request at all
+    assert api.calls == []
 
 
 def test_existing_video_is_reused_after_restart(maps, api, tmp_path):

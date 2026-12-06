@@ -1,4 +1,12 @@
-from constants import ALL_EPSGRAM
+import datetime
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class PlotSet:
+    """All meteograms of one station for one run."""
+    base_time: datetime.datetime
+    paths: tuple
 
 
 class APILocation():
@@ -9,13 +17,9 @@ class APILocation():
         self.lat = lat
         self.lon = lon
         self.region = region
-        self.base_time = None
-        # set to true, otherwise bot sends plots to users after startup
-        self.has_been_broadcasted = True
-        self.plots_cached = False
-        self.all_plots = [f'./{name}_{i}.png' for i in ALL_EPSGRAM]
-
-    def upgrade_basetime(self, basetime):
-        self.base_time = basetime
-        self.has_been_broadcasted = False
-        self.plots_cached = False
+        # newest run with all meteograms on disk
+        self.ready = None
+        # newest run sent to subscribers, None until the first set is ready
+        self.broadcasted_base_time = None
+        # time.monotonic() before which no new attempt is made
+        self.retry_after = 0.0

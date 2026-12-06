@@ -1,21 +1,31 @@
 import asyncio
+import re
+import threading
+import time
 from pathlib import Path
 
 import yaml
 from telegram import (ReplyKeyboardMarkup, Update, ReplyKeyboardRemove,
                       InputMediaVideo, BotCommand)
 from telegram.ext import (CommandHandler, MessageHandler, Application, filters,
-                          ConversationHandler, CallbackContext, ContextTypes)
+                          ConversationHandler, CallbackContext, ContextTypes,
+                          TypeHandler)
 
 from logger_config import logger
 
 from constants import (TIMEOUT_IN_SEC, STATION_SELECT_ONE_TIME,
                        STATION_SELECT_SUBSCRIBE, ONE_TIME, SUBSCRIBE,
-                       UNSUBSCRIBE, VALID_SUMMARY_INTERVALS,
-                       BOT_JOBQUEUE_DELAY, BOT_DEFAULT_USER_ID,
-                       BOT_MAX_RESCHEDULE_TIME, MAPS_REFRESH_INTERVAL,
-                       MAPS_MAX_RESCHEDULE_TIME, MAP_ONE_TIME, MAP_SUBSCRIBE,
-                       MAP_UNSUBSCRIBE)
+                       UNSUBSCRIBE, MAP_ONE_TIME, MAP_SUBSCRIBE,
+                       MAP_UNSUBSCRIBE, VALID_SUMMARY_INTERVALS,
+                       BOT_DEFAULT_USER_ID, PREFETCH_INTERVAL,
+                       DELIVER_INTERVAL, PLOTS_REQUEST_TIMEOUT,
+                       MAPS_REQUEST_TIMEOUT)
+
+PLOTS, MAPS = 'plots', 'maps'
+
+
+def _exact_match(names):
+    return filters.Regex("^(" + "|".join(re.escape(n) for n in names) + ")$")
 
 
 class PlotBot:
@@ -36,7 +46,7 @@ class PlotBot:
         self._ecmwf = ecmwf
         # one EcmwfMaps per map region, by name
         self._map_sets = {m.name: m for m in (maps or [])}
-        self._maps_refresh_task = None
+
         self._station_names = sorted(
             [station["name"] for station in station_config])
         self._region_of_stations = {
@@ -46,28 +56,85 @@ class PlotBot:
         self._station_regions = sorted(
             {station["region"]
              for station in station_config})
-        # filter for stations
-        self._filter_stations = filters.Regex("^(" +
-                                              "|".join(self._station_names) +
-                                              ")$")
-        # filter for regions
-        self._filter_regions = filters.Regex("^(" +
-                                             "|".join(self._station_regions) +
-                                             ")$")
-        # filter for map regions
-        self._filter_map_regions = filters.Regex(
-            "^(" + "|".join(self._map_sets) + ")$") if self._map_sets else None
-        # filter for all commands of bot, including the ones not in the menu
-        all_commands = [c for c, _ in self._menu_commands()
-                        ] + ['start', 'stats']
-        self._filter_all_commands = filters.Regex("^(" + "|".join(
-            f"/{c}" for c in all_commands) + ")$")
 
-        # filter for meaningful messages that are explicitly handled by the bot
-        # inverse of all filters above
-        self._filter_meaningful_messages = ~self._filter_all_commands & ~self._filter_regions & ~self._filter_stations
+        # requests waiting for plots or videos:
+        # (user_id, PLOTS or MAPS, station or map region) -> deadline
+        self._pending = {}
+        # background download of meteograms and map videos
+        self._worker_task = None
+        # set when someone waits for meteograms: interrupts the map videos
+        self._meteograms_wanted = threading.Event()
+
+        self._add_handlers()
+
+        self.app.job_queue.run_repeating(self._start_worker,
+                                         first=1,
+                                         interval=PREFETCH_INTERVAL,
+                                         name='prefetch')
+        self.app.job_queue.run_repeating(self._deliver,
+                                         first=DELIVER_INTERVAL,
+                                         interval=DELIVER_INTERVAL,
+                                         name='deliver')
+
+    def _add_handlers(self):
+        stations = _exact_match(self._station_names)
+        regions = _exact_match(self._station_regions)
+        selections = [self._station_names, self._station_regions]
+
+        entry_points = [
+            CommandHandler('plots', self._choose_region_for_plots),
+            CommandHandler('subscribe', self._choose_region_for_subscription),
+            CommandHandler('unsubscribe', self._revoke_station),
+        ]
+        states = {
+            STATION_SELECT_ONE_TIME:
+            [MessageHandler(regions, self._choose_all_station)],
+            ONE_TIME: [
+                MessageHandler(stations,
+                               self._request_one_time_forecast_for_station)
+            ],
+            STATION_SELECT_SUBSCRIBE:
+            [MessageHandler(regions, self._choose_station)],
+            SUBSCRIBE:
+            [MessageHandler(stations, self._subscribe_for_station)],
+            UNSUBSCRIBE:
+            [MessageHandler(stations, self._unsubscribe_for_station)],
+            ConversationHandler.TIMEOUT:
+            [TypeHandler(Update, self._conversation_timeout)],
+        }
+
         if self._map_sets:
-            self._filter_meaningful_messages &= ~self._filter_map_regions
+            map_regions = _exact_match(self._map_sets)
+            selections.append(list(self._map_sets))
+            entry_points += [
+                CommandHandler(command, self._choose_map_region)
+                for command in ['maps', 'subscribe_maps', 'unsubscribe_maps']
+            ]
+            states[MAP_ONE_TIME] = [
+                MessageHandler(map_regions, self._request_maps)
+            ]
+            states[MAP_SUBSCRIBE] = [
+                MessageHandler(map_regions, self._subscribe_maps)
+            ]
+            states[MAP_UNSUBSCRIBE] = [
+                MessageHandler(map_regions, self._unsubscribe_maps)
+            ]
+
+        # One conversation for all keyboards: a new command restarts it
+        # (allow_reentry), /cancel ends it and so does the timeout. So no
+        # old keyboard can catch the answer meant for a new one.
+        self.app.add_handler(
+            ConversationHandler(
+                entry_points=entry_points,
+                states=states,
+                fallbacks=[
+                    CommandHandler('cancel', self._cancel),
+                    MessageHandler(filters.TEXT & ~filters.COMMAND,
+                                   self._unexpected_choice),
+                ],
+                allow_reentry=True,
+                conversation_timeout=TIMEOUT_IN_SEC,
+            ))
 
         self.app.add_handler(CommandHandler('start', self._help))
         self.app.add_handler(CommandHandler('help', self._help))
@@ -76,118 +143,14 @@ class PlotBot:
         self.app.add_handler(
             CommandHandler('locations', self._overview_locations))
 
-        # add help handler for all other messages
+        # outside of a conversation: a button of an expired keyboard,
+        # or anything else
+        self._filter_expired_choice = _exact_match(
+            [name for names in selections for name in names])
         self.app.add_handler(
-            MessageHandler(self._filter_meaningful_messages, self._help))
-
-        subscription_handler = ConversationHandler(
-            entry_points=[
-                CommandHandler('subscribe', self._choose_all_region)
-            ],
-            states={
-                STATION_SELECT_SUBSCRIBE:
-                [MessageHandler(self._filter_regions, self._choose_station)],
-                SUBSCRIBE: [
-                    MessageHandler(self._filter_stations,
-                                   self._subscribe_for_station)
-                ],
-            },
-            fallbacks=[CommandHandler('cancel', self._cancel)],
-            conversation_timeout=TIMEOUT_IN_SEC,
-        )
-
-        one_time_forecast_handler = ConversationHandler(
-            entry_points=[CommandHandler('plots', self._choose_all_region)],
-            states={
-                STATION_SELECT_ONE_TIME: [
-                    MessageHandler(self._filter_regions,
-                                   self._choose_all_station)
-                ],
-                ONE_TIME: [
-                    MessageHandler(self._filter_stations,
-                                   self._request_one_time_forecast_for_station)
-                ],
-            },
-            fallbacks=[CommandHandler('cancel', self._cancel)],
-            conversation_timeout=TIMEOUT_IN_SEC,
-        )
-
-        unsubscription_handler = ConversationHandler(
-            entry_points=[CommandHandler('unsubscribe', self._revoke_station)],
-            states={
-                UNSUBSCRIBE: [
-                    MessageHandler(self._filter_stations,
-                                   self._unsubscribe_for_station)
-                ],
-            },
-            fallbacks=[CommandHandler('cancel', self._cancel)],
-            conversation_timeout=TIMEOUT_IN_SEC,
-        )
-
-        self.app.add_handler(subscription_handler)
-        self.app.add_handler(unsubscription_handler)
-        self.app.add_handler(one_time_forecast_handler)
-        if self._map_sets:
-            self.app.add_handler(
-                ConversationHandler(
-                    entry_points=[
-                        CommandHandler(command, self._choose_map_region)
-                        for command in
-                        ['maps', 'subscribe_maps', 'unsubscribe_maps']
-                    ],
-                    states={
-                        MAP_ONE_TIME: [
-                            MessageHandler(self._filter_map_regions,
-                                           self._request_maps)
-                        ],
-                        MAP_SUBSCRIBE: [
-                            MessageHandler(self._filter_map_regions,
-                                           self._subscribe_maps)
-                        ],
-                        MAP_UNSUBSCRIBE: [
-                            MessageHandler(self._filter_map_regions,
-                                           self._unsubscribe_maps)
-                        ],
-                    },
-                    fallbacks=[CommandHandler('cancel', self._cancel)],
-                    conversation_timeout=TIMEOUT_IN_SEC,
-                ))
+            MessageHandler(self._filter_expired_choice, self._expired_choice))
+        self.app.add_handler(MessageHandler(filters.ALL, self._help))
         self.app.add_error_handler(self._error)
-
-        # schedule jobs
-        self.app.job_queue.run_once(
-            self._override_basetime,
-            when=0,
-            name='override basetime',
-        )
-        self.app.job_queue.run_repeating(
-            self._update_basetime,
-            first=120,
-            interval=60,
-            name='update basetime',
-        )
-        self.app.job_queue.run_repeating(
-            self._cache_plots,
-            interval=30,
-            name='cache plots',
-        )
-        self.app.job_queue.run_repeating(
-            self._broadcast,
-            interval=30,
-            name='broadcast',
-        )
-        if self._map_sets:
-            self.app.job_queue.run_repeating(
-                self._refresh_maps,
-                first=5,
-                interval=MAPS_REFRESH_INTERVAL,
-                name='refresh maps',
-            )
-            self.app.job_queue.run_repeating(
-                self._broadcast_maps,
-                interval=30,
-                name='broadcast maps',
-            )
 
     def _menu_commands(self) -> list[tuple[str, str]]:
         # commands shown in the Telegram menu (/start and /stats are not)
@@ -219,44 +182,171 @@ class PlotBot:
             # the bot works without the menu, don't stop the start-up
             logger.warning(f'Could not register bot commands: {e}')
 
-    async def _override_basetime(self, context: CallbackContext):
-        self._ecmwf.override_base_time_from_init()
-
-    async def _update_basetime(self, context: CallbackContext):
-        self._ecmwf.upgrade_basetime_global()
-        self._ecmwf.upgrade_basetime_stations()
-
-    async def _process_request(self, context: CallbackContext):
-        job = context.job
-        user_id, station_name = job.data
-
-        plots = self._ecmwf.download_plots([station_name
-                                            ]).get(station_name, None)
-
-        # plots are available
-        if plots and len(plots) > 0:
-            await self._send_plots_to_user(plots, station_name, user_id)
-            job.schedule_removal()
-        else:
-            logger.info(
-                f"Plots not available for {station_name}, rescheduling job.")
-
     def start(self):
         logger.info('Starting bot')
         self.app.run_polling(allowed_updates=Update.ALL_TYPES)
 
-    async def _error(self, update: Update, context: CallbackContext):
-
-        if update:
-            user_id = update.message.chat_id
-        else:
-            user_id = BOT_DEFAULT_USER_ID
-        logger.error(f"Exception while handling an update: {context.error}")
+    async def _error(self, update: object, context: CallbackContext):
+        logger.error("Exception while handling an update",
+                     exc_info=context.error)
+        user_id = BOT_DEFAULT_USER_ID
+        if isinstance(update, Update) and update.effective_chat:
+            user_id = update.effective_chat.id
         self._db.log_activity(
             activity_type="bot-error",
             user_id=user_id,
             station="unknown",
         )
+
+    # ---- background download ----
+
+    async def _start_worker(self, context: CallbackContext = None):
+        # downloading takes minutes: run it in a background thread so the
+        # bot keeps answering, and never twice at once
+        if self._worker_task and not self._worker_task.done():
+            return
+        waiting = [n for _, kind, n in self._pending if kind == PLOTS]
+        priority = waiting + [
+            s for s in self._db.stations_with_subscribers()
+            if s not in waiting
+        ]
+        self._meteograms_wanted.clear()
+        self._worker_task = asyncio.create_task(
+            asyncio.to_thread(self._prefetch, priority))
+
+    def _prefetch(self, priority):
+        # meteograms first, then the map videos, one region after the other:
+        # they all share the API's rate limit
+        self._ecmwf.refresh(priority,
+                            should_stop=self._meteograms_wanted.is_set)
+        for maps in self._map_sets.values():
+            if self._meteograms_wanted.is_set():
+                break
+            maps.refresh(should_stop=self._meteograms_wanted.is_set)
+
+    # ---- delivery ----
+
+    def _latest(self, kind, name):
+        if kind == PLOTS:
+            return self._ecmwf.latest_plots(name)
+        return self._map_sets[name].latest_videos()
+
+    async def _add_request(self, user_id, kind, name):
+        timeout = PLOTS_REQUEST_TIMEOUT if kind == PLOTS else MAPS_REQUEST_TIMEOUT
+        self._pending[(user_id, kind, name)] = time.monotonic() + timeout
+        if self._latest(kind, name) is None and kind == PLOTS:
+            # pause the map videos and fetch this station first
+            self._meteograms_wanted.set()
+            await self._start_worker()
+        await self._deliver_requests()
+
+    async def _deliver(self, context: CallbackContext = None):
+        await self._deliver_requests()
+        await self._broadcast_plots()
+        await self._broadcast_maps()
+        if (self._meteograms_wanted.is_set() and self._worker_task
+                and self._worker_task.done()):
+            await self._start_worker()
+
+    async def _deliver_requests(self):
+        for key, deadline in list(self._pending.items()):
+            user_id, kind, name = key
+            item = self._latest(kind, name)
+            if item is not None:
+                del self._pending[key]
+                await self._send(kind, name, item, user_id)
+            elif time.monotonic() > deadline:
+                del self._pending[key]
+                logger.info(f'{kind} for {name} not available in time '
+                            f'for user {user_id}')
+                await self._send_text(
+                    user_id, f"Sorry, the {kind} for {name} are not "
+                    "available right now. Please try again later.")
+
+    async def _send(self, kind, name, item, user_id):
+        if kind == PLOTS:
+            await self._send_plots_to_user(item, name, user_id)
+        else:
+            await self._send_map_videos(self._map_sets[name], item, user_id)
+
+    async def _send_text(self, user_id, text):
+        try:
+            await self.app.bot.send_message(chat_id=user_id, text=text)
+        except Exception as e:
+            logger.error(f'Error sending message to user {user_id}: {e}')
+
+    async def _broadcast_plots(self):
+        for station_name in self._station_names:
+            plot_set = self._ecmwf.pending_broadcast(station_name)
+            if plot_set is None:
+                continue
+            # mark first, so a slow broadcast is not started a second time
+            self._ecmwf.mark_broadcasted(station_name, plot_set.base_time)
+            for user_id in self._db.get_subscriptions_by_station(
+                    station_name):
+                await self._send_plots_to_user(plot_set, station_name,
+                                               user_id)
+            logger.info(f'Broadcasted {station_name}')
+
+    async def _broadcast_maps(self):
+        for maps in self._map_sets.values():
+            video_set = maps.pending_broadcast()
+            if video_set is None:
+                continue
+            # mark first, so a slow broadcast is not started a second time
+            maps.mark_broadcasted(video_set.base_time)
+            for user_id in self._db.get_map_subscribers(maps.key):
+                await self._send_map_videos(maps, video_set, user_id)
+            logger.info(f'Broadcasted {maps.name} maps of '
+                        f'{video_set.base_time}')
+
+    async def _send_plots_to_user(self, plot_set, station_name, user_id):
+        logger.debug(f'Send plots of {station_name} to user: {user_id}')
+        try:
+            await self.app.bot.send_message(chat_id=user_id, text=station_name)
+            for plot in plot_set.paths:
+                await self.app.bot.send_photo(chat_id=user_id,
+                                              photo=Path(plot).read_bytes())
+        except Exception as e:
+            logger.error(f'Error sending plots to user {user_id}: {e}')
+
+    async def _send_map_videos(self, maps, video_set, user_id):
+        logger.debug(f'Send {maps.name} maps of {video_set.base_time} '
+                     f'to user: {user_id}')
+        media = []
+        for video in video_set.videos:
+            file_id = maps.file_id(video.path)
+            media.append(
+                InputMediaVideo(
+                    media=file_id
+                    if file_id else Path(video.path).read_bytes(),
+                    filename=None if file_id else Path(video.path).name,
+                    caption=video_set.caption(video, maps.name),
+                    width=video.width,
+                    height=video.height,
+                    duration=video.duration,
+                    supports_streaming=True,
+                ))
+        try:
+            messages = await self.app.bot.send_media_group(chat_id=user_id,
+                                                           media=media)
+            # reuse the uploaded files for the next users
+            for video, message in zip(video_set.videos, messages):
+                if message.video:
+                    maps.remember_file_id(video.path, message.video.file_id)
+        except Exception as e:
+            logger.error(f'Error sending maps to user {user_id}: {e}')
+
+    async def _reply_on_the_way(self, update: Update, kind, name):
+        if self._latest(kind, name) is not None:
+            text = f"Your {kind} for {name} are on the way..."
+        else:
+            text = (f"The {kind} for {name} are still being prepared. "
+                    "You will get them as soon as they are ready.")
+        await update.message.reply_text(text,
+                                        reply_markup=ReplyKeyboardRemove())
+
+    # ---- general commands ----
 
     async def _stats(self, update: Update, context: CallbackContext):
         user_id = update.message.chat_id
@@ -315,106 +405,79 @@ class PlotBot:
             ])
         return text
 
+    def _help_text(self):
+        text = [
+            "Hi! I am OpenEns. I supply you with ECMWF meteograms for many places, "
+            "mostly in Switzerland.",
+            "Twice a day new forecasts are available, usually at *8:00* for the "
+            "*00 UTC* run and at *20:00* for the *12 UTC* run.",
+            "",
+            "*Commands*",
+            "- /locations lists all available locations.",
+            "- /plots gets the meteograms for a location once.",
+            "- /subscribe and /unsubscribe start and stop them twice a day.",
+        ]
+        if self._map_sets:
+            text += [
+                f"- /maps gets map videos for {' or '.join(self._map_sets)} "
+                "(850 hPa temperature, snowfall, precipitation).",
+                "- /subscribe\\_maps and /unsubscribe\\_maps start and stop "
+                "them twice a day.",
+            ]
+        text += [
+            "- /cancel stops any operation, /help shows this message.",
+            "",
+            "All commands are also in the menu at the bottom of the chat.",
+            "",
+            "Questions, feedback or a place missing? Please open an issue on GitHub:",
+            "https://github.com/jonasjucker/ensplotbot",
+            "",
+            "*Have fun!*",
+        ]
+        return "\n".join(text)
+
     async def _help(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if update.message is None:
+            return
+        await update.message.reply_markdown(self._help_text())
 
-        greetings = f"Hi! I am OpenEns. I supply you with ECWMF meteograms for places in Switzerland. \
-                    \nTwice a day a new set of meteograms is available, usually at *8:00* for the *00 UTC* run and at *20:00* for the *12 UTC* run. \
-                    \nYou can subscribe for a location or request a forecast only once. \
-                    \n\n*Commands* \
-                    \n- To get a list of available locations type /locations. \
-                    \n- To subscribe type /subscribe. \
-                    \n- To request a forecast type /plots. \
-                    \n- To unsubscribe type /unsubscribe. \
-                    \n- To get forecast map videos for {' or '.join(self._map_sets)} (850 hPa temperature, snowfall, precipitation) type /maps. \
-                    \n- To subscribe for the map videos type /subscribe\\_maps, to unsubscribe type /unsubscribe\\_maps. \
-                    \n- To get this message type /help. \
-                    \n- To cancel any operation type /cancel. \
-                    \n\nAll available commands are also shown in the menu at the bottom of the chat. \
-                    \n\nIf you have any questions, feedback, or if the bot missed a place you want forecasts for, please open an issue on GitHub: \
-                    \nhttps://github.com/jonasjucker/ensplotbot \
-                    \n\n*Have fun!*"
+    # ---- conversation ----
 
-        await update.message.reply_markdown(greetings)
+    async def _cancel(self, update: Update, context: CallbackContext) -> int:
+        user = update.message.from_user
+        logger.info("User %s canceled the conversation.", user.first_name)
+        await update.message.reply_text(
+            'Bye! I hope we can talk again some day.',
+            reply_markup=ReplyKeyboardRemove())
+        return ConversationHandler.END
 
-    async def _choose_station(self, update: Update,
-                              context: CallbackContext) -> int:
-        region = update.message.text
-        station_of_region = self._get_station_names_for_region(region)
+    async def _conversation_timeout(self, update: Update,
+                                    context: CallbackContext):
+        if update.effective_chat:
+            await context.bot.send_message(
+                chat_id=update.effective_chat.id,
+                text="Time is up, please start again.",
+                reply_markup=ReplyKeyboardRemove())
 
-        user_id = update.message.chat_id
+    async def _unexpected_choice(self, update: Update,
+                                 context: CallbackContext):
+        # stays in the current state
+        await update.message.reply_text(
+            "Please choose one of the buttons, or type /cancel.")
 
-        # Get the stations that the user has already subscribed to
-        subscribed_stations = self._db.get_subscriptions_by_user(user_id)
-
-        # Only include stations that the user has not already subscribed to
-        not_subscribed_for_all_stations = await self._send_station_keyboard(
-            update, [
-                name for name in station_of_region
-                if name not in subscribed_stations
-            ])
-
-        return SUBSCRIBE if not_subscribed_for_all_stations else ConversationHandler.END
-
-    async def _choose_all_region(self, update: Update,
-                                 context: CallbackContext) -> int:
-
-        entry_point = update.message.text
-
-        await self._send_region_keyboard(
-            update, [name for name in self._station_regions])
-
-        # check that entry point is valid
-        if entry_point == '/subscribe':
-            return STATION_SELECT_SUBSCRIBE
-        elif entry_point == '/plots':
-            return STATION_SELECT_ONE_TIME
-        else:
-            raise ValueError(f'Invalid entry point: {entry_point}')
-
-    def _get_station_names_for_region(self, region) -> list[str]:
-        return sorted([
-            name for name in sorted(self._station_names)
-            if self._region_of_stations[name] == region
-        ])
-
-    async def _choose_all_station(self, update: Update,
-                                  context: CallbackContext) -> int:
-        region = update.message.text
-
-        await self._send_station_keyboard(
-            update, self._get_station_names_for_region(region))
-
-        return ONE_TIME
-
-    async def _revoke_station(self, update: Update,
-                              context: CallbackContext) -> int:
-        user_id = update.message.chat_id
-
-        # Get the stations that the user has already subscribed to
-        subscribed_stations = self._db.get_subscriptions_by_user(user_id)
-
-        # Only include stations that the user has already subscribed to
-        subscription_present = await self._send_station_keyboard(
-            update,
-            sorted([
-                name for name in self._station_names
-                if name in subscribed_stations
-            ]))
-
-        return UNSUBSCRIBE if subscription_present else ConversationHandler.END
-
-    async def _send_region_keyboard(self, update: Update,
-                                    region_names: list[str]):
-        return await self._send_keyboard(update, region_names, 'region')
+    async def _expired_choice(self, update: Update, context: CallbackContext):
+        await update.message.reply_text(
+            "This selection has expired. Please start again, "
+            "e.g. with /plots or /maps.",
+            reply_markup=ReplyKeyboardRemove())
 
     async def _send_keyboard(self, update: Update, names: list[str],
                              type: str):
         reply_keyboard = [[name] for name in names]
 
         if reply_keyboard:
-            reply_text = f'Choose a {type}'
             await update.message.reply_text(
-                reply_text,
+                f'Choose a {type}',
                 reply_markup=ReplyKeyboardMarkup(reply_keyboard,
                                                  one_time_keyboard=True),
             )
@@ -425,158 +488,88 @@ class PlotBot:
                 reply_markup=ReplyKeyboardRemove())
             return False
 
-    async def _send_station_keyboard(self, update: Update,
-                                     station_names: list[str]):
-        return await self._send_keyboard(update, station_names, 'station')
+    def _get_station_names_for_region(self, region) -> list[str]:
+        return sorted([
+            name for name in self._station_names
+            if self._region_of_stations[name] == region
+        ])
 
-    async def _unsubscribe_for_station(self, update: Update,
+    def _log_activity(self, user, activity_type, station):
+        logger.info(f' {user.first_name}: {activity_type} for {station}')
+        self._db.log_activity(activity_type=activity_type,
+                              user_id=user.id,
+                              station=station)
+
+    # ---- meteograms ----
+
+    async def _choose_region_for_plots(self, update: Update,
                                        context: CallbackContext) -> int:
+        await self._send_keyboard(update, self._station_regions, 'region')
+        return STATION_SELECT_ONE_TIME
+
+    async def _choose_region_for_subscription(
+            self, update: Update, context: CallbackContext) -> int:
+        await self._send_keyboard(update, self._station_regions, 'region')
+        return STATION_SELECT_SUBSCRIBE
+
+    async def _choose_all_station(self, update: Update,
+                                  context: CallbackContext) -> int:
+        await self._send_keyboard(
+            update, self._get_station_names_for_region(update.message.text),
+            'station')
+        return ONE_TIME
+
+    async def _choose_station(self, update: Update,
+                              context: CallbackContext) -> int:
+        # only stations the user has not subscribed to yet
+        subscribed = self._db.get_subscriptions_by_user(
+            update.message.chat_id)
+        names = [
+            name for name in self._get_station_names_for_region(
+                update.message.text) if name not in subscribed
+        ]
+        keyboard_sent = await self._send_keyboard(update, names, 'station')
+        return SUBSCRIBE if keyboard_sent else ConversationHandler.END
+
+    async def _revoke_station(self, update: Update,
+                              context: CallbackContext) -> int:
+        subscribed = self._db.get_subscriptions_by_user(update.message.chat_id)
+        names = [name for name in self._station_names if name in subscribed]
+        keyboard_sent = await self._send_keyboard(update, names, 'station')
+        return UNSUBSCRIBE if keyboard_sent else ConversationHandler.END
+
+    async def _request_one_time_forecast_for_station(
+            self, update: Update, context: CallbackContext) -> int:
         user = update.message.from_user
-        msg_text = update.message.text
-        self._db.remove_subscription(msg_text, user.id)
-
-        reply_text = f'Unubscribed for Station {msg_text}'
-        await update.message.reply_text(
-            reply_text,
-            reply_markup=ReplyKeyboardRemove(),
-        )
-        logger.info(f' {user.first_name} unsubscribed for Station {msg_text}')
-
-        self._db.log_activity(
-            activity_type="unsubscription",
-            user_id=user.id,
-            station=msg_text,
-        )
-
+        station = update.message.text
+        await self._reply_on_the_way(update, PLOTS, station)
+        self._log_activity(user, "one-time-request", station)
+        await self._add_request(user.id, PLOTS, station)
         return ConversationHandler.END
 
     async def _subscribe_for_station(self, update: Update,
                                      context: CallbackContext) -> int:
         user = update.message.from_user
-        msg_text = update.message.text
-        reply_text = f"You sucessfully subscribed for {msg_text}. You will receive your first plots in a minute or two..."
+        station = update.message.text
+        self._db.add_subscription(station, user.id)
         await update.message.reply_text(
-            reply_text,
-            reply_markup=ReplyKeyboardRemove(),
-        )
-        self._db.add_subscription(msg_text, user.id)
-
-        self._schedule_job(self._process_request,
-                           f"subscription_{msg_text}_{user.id}",
-                           data=(user.id, msg_text))
-        logger.info(f' {user.first_name} subscribed for Station {msg_text}')
-
-        self._db.log_activity(
-            activity_type="subscription",
-            user_id=user.id,
-            station=msg_text,
-        )
-
+            f"You sucessfully subscribed for {station}.")
+        await self._reply_on_the_way(update, PLOTS, station)
+        self._log_activity(user, "subscription", station)
+        await self._add_request(user.id, PLOTS, station)
         return ConversationHandler.END
 
-    def _schedule_job(self,
-                      callback,
-                      job_name,
-                      data,
-                      first=BOT_JOBQUEUE_DELAY,
-                      last=BOT_MAX_RESCHEDULE_TIME):
-        # repeat every minute until the callback removes the job or `last`
-        self.app.job_queue.run_repeating(callback,
-                                         first=first,
-                                         interval=60,
-                                         last=last,
-                                         name=job_name,
-                                         data=data)
-        logger.debug(f"Scheduled job {job_name} with data {data}")
-
-    async def _request_one_time_forecast_for_station(
-            self, update: Update, context: CallbackContext) -> int:
+    async def _unsubscribe_for_station(self, update: Update,
+                                       context: CallbackContext) -> int:
         user = update.message.from_user
-        msg_text = update.message.text
-        reply_text = f"You sucessfully requested a forecast for {msg_text}. You will receive your first plots in a minute or two..."
-        await update.message.reply_text(
-            reply_text,
-            reply_markup=ReplyKeyboardRemove(),
-        )
-
-        self._schedule_job(self._process_request,
-                           f"one_time_forecast_{msg_text}_{user.id}",
-                           data=(user.id, msg_text))
-        logger.info(
-            f' {user.first_name} requested forecast for Station {msg_text}')
-
-        self._db.log_activity(
-            activity_type="one-time-request",
-            user_id=user.id,
-            station=msg_text,
-        )
-
+        station = update.message.text
+        self._db.remove_subscription(station, user.id)
+        await update.message.reply_text(f'Unsubscribed for {station}',
+                                        reply_markup=ReplyKeyboardRemove())
+        self._log_activity(user, "unsubscription", station)
         return ConversationHandler.END
-
-    async def _cancel(self, update: Update, context: CallbackContext) -> int:
-        user = update.message.from_user
-        logger.info("User %s canceled the conversation.", user.first_name)
-        await update.message.reply_text(
-            'Bye! I hope we can talk again some day.',
-            reply_markup=ReplyKeyboardRemove())
-
-        return ConversationHandler.END
-
-    async def _cache_plots(self, context: CallbackContext):
-        self._ecmwf.cache_plots()
-
-    async def _send_plots_to_user(self, plots, station_name, user_id):
-        logger.debug(f'Send plots of {station_name} to user: {user_id}')
-
-        try:
-            await self.app.bot.send_message(chat_id=user_id, text=station_name)
-            for plot in plots:
-                logger.debug(f'Plot: {plot}')
-                await self.app.bot.send_photo(chat_id=user_id,
-                                              photo=open(plot, 'rb'))
-        except Exception as e:
-            logger.error(f'Error sending plots to user {user_id}: {e}')
-
-    async def _broadcast(self, context: CallbackContext):
-        latest_plots = self._ecmwf.download_latest_plots(
-            self._db.stations_with_subscribers())
-        if latest_plots:
-            for station_name, plots in latest_plots.items():
-                if len(plots) == 0:
-                    continue
-                else:
-                    for user_id in self._db.get_subscriptions_by_station(
-                            station_name):
-                        await self._send_plots_to_user(plots, station_name,
-                                                       user_id)
-                    logger.info(f'Broadcasted {station_name}')
 
     # ---- map videos ----
-
-    async def _refresh_maps(self, context: CallbackContext):
-        # downloading and encoding takes minutes: run it in a background
-        # thread so the bot keeps answering, and never twice at once
-        if self._maps_refresh_task and not self._maps_refresh_task.done():
-            return
-        self._maps_refresh_task = asyncio.create_task(
-            asyncio.to_thread(self._refresh_all_maps))
-
-    def _refresh_all_maps(self):
-        # one region after the other: they share the API's rate limit
-        for maps in self._map_sets.values():
-            maps.refresh()
-
-    async def _broadcast_maps(self, context: CallbackContext):
-        for maps in self._map_sets.values():
-            video_set = maps.pending_broadcast()
-            if video_set is None:
-                continue
-            # mark first, so a slow broadcast is not started a second time
-            maps.mark_broadcasted(video_set.base_time)
-            for user_id in self._db.get_map_subscribers(maps.key):
-                await self._send_map_videos(maps, video_set, user_id)
-            logger.info(f'Broadcasted {maps.name} maps of '
-                        f'{video_set.base_time}')
 
     def _map_regions_of_user(self, user_id):
         return [
@@ -606,9 +599,9 @@ class PlotBot:
                             context: CallbackContext) -> int:
         user = update.message.from_user
         maps = self._map_sets[update.message.text]
-        await self._send_maps_when_ready(
-            update, maps, f"maps_one_time_{maps.key}_{user.id}")
-        self._log_map_activity(maps, user, "one-time-request")
+        await self._reply_on_the_way(update, MAPS, maps.name)
+        self._log_activity(user, "one-time-request", f"maps:{maps.key}")
+        await self._add_request(user.id, MAPS, maps.name)
         return ConversationHandler.END
 
     async def _subscribe_maps(self, update: Update,
@@ -619,9 +612,9 @@ class PlotBot:
         await update.message.reply_text(
             f"You sucessfully subscribed for the {maps.name} maps. "
             "You will get new videos twice a day.")
-        await self._send_maps_when_ready(
-            update, maps, f"maps_subscription_{maps.key}_{user.id}")
-        self._log_map_activity(maps, user, "subscription")
+        await self._reply_on_the_way(update, MAPS, maps.name)
+        self._log_activity(user, "subscription", f"maps:{maps.key}")
+        await self._add_request(user.id, MAPS, maps.name)
         return ConversationHandler.END
 
     async def _unsubscribe_maps(self, update: Update,
@@ -632,65 +625,5 @@ class PlotBot:
         await update.message.reply_text(
             f"Unsubscribed from the {maps.name} maps.",
             reply_markup=ReplyKeyboardRemove())
-        self._log_map_activity(maps, user, "unsubscription")
+        self._log_activity(user, "unsubscription", f"maps:{maps.key}")
         return ConversationHandler.END
-
-    def _log_map_activity(self, maps, user, activity_type):
-        logger.info(
-            f' {user.first_name}: {activity_type} for {maps.name} maps')
-        self._db.log_activity(
-            activity_type=activity_type,
-            user_id=user.id,
-            station=f"maps:{maps.key}",
-        )
-
-    async def _send_maps_when_ready(self, update: Update, maps, job_name):
-        if maps.latest_videos() is not None:
-            text = "Your map videos are on the way..."
-        else:
-            text = ("The map videos are still being prepared. "
-                    "You will get them as soon as they are ready.")
-        await update.message.reply_text(text,
-                                        reply_markup=ReplyKeyboardRemove())
-        self._schedule_job(self._process_map_request,
-                           job_name,
-                           data=(update.message.from_user.id, maps.name),
-                           first=1,
-                           last=MAPS_MAX_RESCHEDULE_TIME)
-
-    async def _process_map_request(self, context: CallbackContext):
-        user_id, name = context.job.data
-        maps = self._map_sets[name]
-        video_set = maps.latest_videos()
-        if video_set is None:
-            logger.info(f"{name} maps not available yet, rescheduling job.")
-            return
-        await self._send_map_videos(maps, video_set, user_id)
-        context.job.schedule_removal()
-
-    async def _send_map_videos(self, maps, video_set, user_id):
-        logger.debug(f'Send {maps.name} maps of {video_set.base_time} '
-                     f'to user: {user_id}')
-        media = []
-        for video in video_set.videos:
-            file_id = maps.file_id(video.path)
-            media.append(
-                InputMediaVideo(
-                    media=file_id
-                    if file_id else Path(video.path).read_bytes(),
-                    filename=None if file_id else Path(video.path).name,
-                    caption=video_set.caption(video, maps.name),
-                    width=video.width,
-                    height=video.height,
-                    duration=video.duration,
-                    supports_streaming=True,
-                ))
-        try:
-            messages = await self.app.bot.send_media_group(chat_id=user_id,
-                                                           media=media)
-            # reuse the uploaded files for the next users
-            for video, message in zip(video_set.videos, messages):
-                if message.video:
-                    maps.remember_file_id(video.path, message.video.file_id)
-        except Exception as e:
-            logger.error(f'Error sending maps to user {user_id}: {e}')

@@ -1,298 +1,302 @@
-import pytest
-import yaml
-import sys
+import datetime
 import os
-from unittest.mock import patch
-from datetime import datetime
+import sys
+import urllib.parse
+
+import pytest
 
 # Add the parent directory to the sys.path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
+from constants import ALL_EPSGRAM, TIME_FORMAT
 from ecmwf import EcmwfApi
-from constants import ALL_EPSGRAM
+from opencharts import PNG_MAGIC, RateLimiter
+
+RUN_00 = datetime.datetime(2026, 12, 6, 0)
+RUN_12_PREV = datetime.datetime(2026, 12, 5, 12)
+
+STATIONS = [
+    {
+        'name': 'Bern',
+        'region': 'Canton Berne',
+        'lat': 46.9,
+        'lon': 7.4
+    },
+    {
+        'name': 'Basel',
+        'region': 'Basilea',
+        'lat': 47.5,
+        'lon': 7.6
+    },
+    {
+        'name': 'Genève',
+        'api_name': 'Gen%C3%A8ve',
+        'region': 'Romandie',
+        'lat': 46.2,
+        'lon': 6.1
+    },
+]
+
+
+class FakeResponse:
+
+    def __init__(self, status_code=200, json_data=None, content=b''):
+        self.status_code = status_code
+        self.ok = status_code < 400
+        self._json = json_data
+        self.content = content
+
+    def json(self):
+        return self._json
+
+
+class FakeApi:
+    """Minimal stand-in for the meteogram part of the Opencharts API."""
+
+    def __init__(self):
+        self.newest = '2026-12-06T00:00:00Z'
+        self.available_runs = {RUN_00, RUN_12_PREV}
+        self.fail = set()  # (station_name, epsgram) answering 500
+        self.rate_limited = False
+        self.calls = []
+
+    def get(self, url, params=None, timeout=None):
+        self.calls.append(url)
+        if self.rate_limited and '/opencharts-api/' in url:
+            return FakeResponse(429, {'message': 'Too many requests'})
+        if '/schema/' in url:
+            return FakeResponse(
+                json_data={
+                    'paths': {
+                        '/products/opencharts_meteogram/': {
+                            'get': {
+                                'parameters': [{
+                                    'name': 'base_time',
+                                    'schema': {
+                                        'default': self.newest
+                                    }
+                                }]
+                            }
+                        }
+                    }
+                })
+        if '/products/' in url:
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            base_time = datetime.datetime.strptime(query['base_time'][0],
+                                                   TIME_FORMAT)
+            station = query['station_name'][0]
+            epsgram = query['epsgram'][0]
+            if (base_time not in self.available_runs
+                    or (station, epsgram) in self.fail):
+                return FakeResponse(404, {'error': ['not available']})
+            href = f'https://charts.ecmwf.int/content/{station}-{epsgram}.png'
+            return FakeResponse(json_data={'data': {'link': {'href': href}}})
+        if '/content/' in url:
+            return FakeResponse(content=PNG_MAGIC + b'plot')
+        raise AssertionError(f'unexpected url {url}')
+
+    def plot_requests(self, station=None):
+        requests = [u for u in self.calls if '/products/' in u]
+        if station:
+            requests = [u for u in requests if f'station_name={station}' in u]
+        return requests
 
 
 @pytest.fixture
-def ecmwf(station_config):
-    return EcmwfApi(station_config)
+def api(monkeypatch):
+    fake = FakeApi()
+    monkeypatch.setattr('opencharts.requests.get', fake.get)
+    return fake
+
+
+def wait_retry_delay(ecmwf):
+    # as if `retry_delay` seconds had passed
+    ecmwf._run_retry_after.clear()
+    for station in ecmwf._stations.values():
+        station.retry_after = 0
+
+
+def make_ecmwf(tmp_path):
+    return EcmwfApi(STATIONS,
+                    data_dir=str(tmp_path / 'plots'),
+                    limiter=RateLimiter(min_interval=0))
 
 
 @pytest.fixture
-def station_config():
-    with open('stations.yaml', 'r') as file:
-        station_config = yaml.safe_load(file)
-    return station_config
+def ecmwf(tmp_path):
+    return make_ecmwf(tmp_path)
 
 
-def test_ecmwf_api_init_with_station_config(station_config):
-    ecmwf = EcmwfApi(station_config)
-    assert ecmwf is not None
+def test_no_requests_on_init(api, ecmwf):
+    assert api.calls == []
+    assert ecmwf.latest_plots('Bern') is None
 
 
-def test_fetch_available_base_time(ecmwf):
-    base_time = ecmwf._fetch_available_base_time(fallback=True, timeshift=0)
-    assert isinstance(base_time, str), "base_time is not a string"
-    try:
-        datetime.strptime(base_time, ecmwf._time_format)
-    except ValueError:
-        pytest.fail(f"base_time '{base_time}' is not a valid datetime")
+def test_refresh_downloads_all_plots(api, ecmwf):
+    ecmwf.refresh()
+    for name in ['Bern', 'Basel', 'Genève']:
+        plot_set = ecmwf.latest_plots(name)
+        assert plot_set.base_time == RUN_00
+        assert len(plot_set.paths) == len(ALL_EPSGRAM)
+        for path in plot_set.paths:
+            assert os.path.exists(path)
+            assert f'{os.sep}2026120600{os.sep}{name}_' in path
 
 
-@pytest.mark.parametrize("timeshift", [3, 12, 24, -12])
-def test_fetch_available_base_time_with_timeshift_of(ecmwf, timeshift):
-    base_time_no_shift = ecmwf._fetch_available_base_time(fallback=True,
-                                                          timeshift=0)
-    base_time = ecmwf._fetch_available_base_time(fallback=True,
-                                                 timeshift=timeshift)
-    # check that the time is shifted by the correct amount
-    base_time_dt = datetime.strptime(base_time, ecmwf._time_format)
-    base_time_no_shift_dt = datetime.strptime(base_time_no_shift,
-                                              ecmwf._time_format)
-    assert (base_time_no_shift_dt -
-            base_time_dt).total_seconds() == timeshift * 3600
+def test_url_encoded_api_name_is_kept(api, ecmwf):
+    ecmwf.refresh()
+    assert api.plot_requests('Gen%C3%A8ve')
 
 
-def test_fetch_available_base_time_with_fallback(ecmwf):
-    with patch.object(EcmwfApi, '_get_from_API', side_effect=ValueError):
-        base_time = ecmwf._fetch_available_base_time(fallback=True,
-                                                     timeshift=0)
-        assert isinstance(base_time, str), "base_time is not a string"
-        try:
-            datetime.strptime(base_time, ecmwf._time_format)
-        except ValueError:
-            pytest.fail(f"base_time '{base_time}' is not a valid datetime")
+def test_one_request_per_plot(api, ecmwf):
+    ecmwf.refresh()
+    # no separate availability check: one link request per plot
+    assert len(api.plot_requests()) == len(STATIONS) * len(ALL_EPSGRAM)
 
 
-def test_fetch_available_base_time_no_fallback(ecmwf):
-    with patch.object(EcmwfApi, '_get_from_API', side_effect=ValueError):
-        with pytest.raises(ValueError, match="No available base_time found"):
-            ecmwf._fetch_available_base_time(fallback=False, timeshift=0)
+def test_priority_stations_first(api, ecmwf):
+    ecmwf.refresh(priority=['Genève'])
+    assert 'Gen%C3%A8ve' in api.plot_requests()[0]
 
 
-def test_fetch_available_base_time_timeshift_for_fallback(ecmwf):
-    timeshift = 12
-    with patch.object(EcmwfApi, '_get_from_API', side_effect=ValueError):
-        base_time = ecmwf._fetch_available_base_time(fallback=True,
-                                                     timeshift=timeshift)
-        base_time_no_shift = ecmwf._fetch_available_base_time(fallback=True,
-                                                              timeshift=0)
-        base_time_dt = datetime.strptime(base_time, ecmwf._time_format)
-        base_time_no_shift_dt = datetime.strptime(base_time_no_shift,
-                                                  ecmwf._time_format)
-        assert (base_time_no_shift_dt -
-                base_time_dt).total_seconds() == timeshift * 3600
+def test_only_missing_plots_are_fetched_again(api, ecmwf):
+    api.fail = {('Bern', ALL_EPSGRAM[2])}
+    # Basel confirms that the run is published, Bern fails on one plot
+    ecmwf.refresh(priority=['Basel', 'Bern'])
+    assert ecmwf.latest_plots('Basel').base_time == RUN_00
+    assert ecmwf.latest_plots('Bern') is None
+
+    api.fail = set()
+    api.calls.clear()
+    wait_retry_delay(ecmwf)
+    ecmwf.refresh()
+    assert ecmwf.latest_plots('Bern').base_time == RUN_00
+    # the two plots already on disk are not downloaded again
+    requests = api.plot_requests('Bern')
+    assert len(requests) == 1 and ALL_EPSGRAM[2] in requests[0]
 
 
-def test_upgrade_base_time(ecmwf):
-    # override with based time shifted by 12 hours
-    ecmwf._base_time = ecmwf._fetch_available_base_time(fallback=True,
-                                                        timeshift=12)
-    base_time_shifted = ecmwf._base_time
-    ecmwf.upgrade_basetime_global()
-    assert ecmwf._base_time != base_time_shifted, "base_time was not updated"
+def test_failed_station_waits_before_retry(api, ecmwf):
+    api.fail = {('Bern', ALL_EPSGRAM[0])}
+    ecmwf.refresh()
+    api.calls.clear()
+    ecmwf.refresh()
+    assert api.plot_requests('Bern') == []
 
 
-def test_upgrade_base_time_if_api_request_fails(ecmwf):
-    # override with based time shifted by 12 hours
-    ecmwf._base_time = ecmwf._fetch_available_base_time(fallback=True,
-                                                        timeshift=12)
-    base_time_shifted = ecmwf._base_time
-    with patch.object(EcmwfApi,
-                      '_fetch_available_base_time',
-                      side_effect=ValueError):
-        ecmwf.upgrade_basetime_global()
-    assert ecmwf._base_time == base_time_shifted, "base_time was updated but should not have been"
+def test_previous_run_when_newest_not_published(api, ecmwf):
+    api.available_runs = {RUN_12_PREV}
+    ecmwf.refresh()
+    assert ecmwf.latest_plots('Bern').base_time == RUN_12_PREV
 
 
-def test_new_forecast_available_for_same_basetimes(ecmwf):
-    # station and ecmwd.base_time are set to the same value
-    for Station in ecmwf._stations:
-        assert ecmwf._new_forecast_available(
-            Station
-        ) == False, f"New forecast should not be available for {Station.name}"
+def test_unpublished_run_is_not_asked_for_every_station(api, ecmwf):
+    api.available_runs = {RUN_12_PREV}
+    ecmwf.refresh()
+    newest = [u for u in api.plot_requests() if '2026-12-06T00' in u]
+    # three stations fail, then the run waits
+    assert len(newest) == 3
+    api.calls.clear()
+    for station in ecmwf._stations.values():
+        station.retry_after = 0  # only the stations' delay is over
+    ecmwf.refresh()
+    assert [u for u in api.plot_requests() if '2026-12-06T00' in u] == []
 
 
-def test_new_forecast_available_for_different_basetimes(ecmwf):
-    ecmwf._base_time = ecmwf._fetch_available_base_time(fallback=True,
-                                                        timeshift=12)
-    # station and ecmwd.base_time are set to different values
-    for Station in ecmwf._stations:
-        assert ecmwf._new_forecast_available(
-            Station
-        ) == True, f"New forecast should be available for {Station.name}"
+def test_new_run_replaces_previous_set_when_complete(api, ecmwf):
+    api.available_runs = {RUN_12_PREV}
+    ecmwf.refresh()
+    old_paths = ecmwf.latest_plots('Bern').paths
+
+    api.available_runs = {RUN_00, RUN_12_PREV}
+    wait_retry_delay(ecmwf)
+    ecmwf.refresh()
+    assert ecmwf.latest_plots('Bern').base_time == RUN_00
+    assert not any(os.path.exists(p) for p in old_paths)
 
 
-@pytest.mark.parametrize("station", ['Tschiertschen', 'Elm'])
-def test_latest_confirmed_run_for(ecmwf, station):
-    for Station in ecmwf._stations:
-        if Station.name == station:
-            latest_run = ecmwf._latest_confirmed_run(Station)
-            assert isinstance(latest_run, str), "latest_run is not a string"
-            try:
-                datetime.strptime(latest_run, ecmwf._time_format)
-            except ValueError:
-                pytest.fail(
-                    f"latest_run '{latest_run}' is not a valid datetime")
+def test_partial_new_run_keeps_previous_set(api, ecmwf):
+    api.available_runs = {RUN_12_PREV}
+    ecmwf.refresh()
+    old = ecmwf.latest_plots('Bern')
+
+    api.available_runs = {RUN_00, RUN_12_PREV}
+    api.fail = {('Bern', ALL_EPSGRAM[1])}
+    wait_retry_delay(ecmwf)
+    ecmwf.refresh()
+    assert ecmwf.latest_plots('Bern') == old
+    assert all(os.path.exists(p) for p in old.paths)
 
 
-@pytest.mark.parametrize("station", ['Geneva'])
-def test_latest_confirmed_run_with_base_time_48_h_in_past_for(ecmwf, station):
-    base_time_at_init = ecmwf._base_time
-    ecmwf._base_time = ecmwf._fetch_available_base_time(fallback=True,
-                                                        timeshift=48)
-    with patch.object(EcmwfApi, '_get_API_data_for_epsgram', return_value=0):
-        for Station in ecmwf._stations:
-            if Station.name == station:
-                latest_run = ecmwf._latest_confirmed_run(Station)
-                assert base_time_at_init != latest_run, "latest_confirmed_run should be in far past"
-                assert ecmwf._base_time == latest_run, "latest_confirmed_run should be identical to base_time"
+def test_first_set_after_startup_is_not_broadcast(api, ecmwf):
+    ecmwf.refresh()
+    assert ecmwf.pending_broadcast('Bern') is None
 
 
-def test_latest_confirmed_run_with_api_fail(ecmwf):
-    # base_time of ecmwf, but shifted by 12 hours
-    correct_latest_confirmed_run = ecmwf._fetch_available_base_time(
-        fallback=True, timeshift=12)
-    Station = ecmwf._stations[3]
-    with patch.object(EcmwfApi,
-                      '_get_API_data_for_epsgram',
-                      side_effect=ValueError):
-        latest_run = ecmwf._latest_confirmed_run(Station)
-    assert correct_latest_confirmed_run == latest_run, "latest_confirmed_run should be identical to base_time - 12 of ecmwf"
+def test_new_run_is_broadcast_once(api, ecmwf):
+    api.available_runs = {RUN_12_PREV}
+    ecmwf.refresh()
+    api.available_runs = {RUN_00, RUN_12_PREV}
+    wait_retry_delay(ecmwf)
+    ecmwf.refresh()
+
+    pending = ecmwf.pending_broadcast('Bern')
+    assert pending.base_time == RUN_00
+    ecmwf.mark_broadcasted('Bern', pending.base_time)
+    assert ecmwf.pending_broadcast('Bern') is None
 
 
-def test_override_base_time_from_init_past(ecmwf):
-    past = '2021-01-01T00:00:00Z'
-    stations = ecmwf._stations[:2]
-    ecmwf._stations = stations
-    for Station in ecmwf._stations:
-        Station.base_time = past
-    ecmwf.override_base_time_from_init()
-    for Station in ecmwf._stations:
-        assert Station.base_time != past, "base_time of station should be updated"
+def test_restart_reuses_plots_on_disk(api, ecmwf, tmp_path):
+    ecmwf.refresh()
+    api.calls.clear()
+    restarted = make_ecmwf(tmp_path)
+    restarted.refresh()
+    assert restarted.latest_plots('Bern').base_time == RUN_00
+    assert [u for u in api.calls if '/content/' in u] == []
 
 
-def test_override_base_time_from_init_future(ecmwf):
-    future = ecmwf._fetch_available_base_time(fallback=True, timeshift=-48)
-    stations = ecmwf._stations[-2:]
-    ecmwf._stations = stations
-    for Station in ecmwf._stations:
-        Station.base_time = future
-    ecmwf.override_base_time_from_init()
-    for Station in ecmwf._stations:
-        # we rely here the API never returns a base_time in the future
-        assert Station.base_time == future, "base_time of station should be in future"
+def test_rate_limit_stops_and_pauses(api, ecmwf):
+    api.rate_limited = True
+    ecmwf.refresh()
+    assert ecmwf._limiter.paused
+    calls = len(api.calls)
+    api.rate_limited = False
+    ecmwf.refresh()
+    assert len(api.calls) == calls
+
+    ecmwf._limiter.resume()
+    ecmwf.refresh()
+    assert ecmwf.latest_plots('Bern') is not None
 
 
-@pytest.mark.xfail(reason="May fail due to bad API connection", strict=False)
-@pytest.mark.parametrize("station", ['Bern'])
-def test_private_download_plots_for(ecmwf, station):
-    plots = {}
-    plots[station] = [f'./{station}_{i}.png' for i in ALL_EPSGRAM]
-    past = ecmwf._fetch_available_base_time(fallback=True, timeshift=24)
-    for Station in ecmwf._stations:
-        if Station.name == station:
-            Station.base_time = past
-            assert ecmwf._download_plots(Station) == plots
-            assert Station.plots_cached == True, "plot caching should be active"
+def test_should_stop_interrupts_between_stations(api, ecmwf):
+    stop_after_first = iter([False, True])
+    ecmwf.refresh(should_stop=lambda: next(stop_after_first, True))
+    ready = [n for n in ['Bern', 'Basel', 'Genève'] if ecmwf.latest_plots(n)]
+    assert len(ready) == 1
 
 
-@pytest.mark.parametrize("station", ['Bern'])
-def test_private_download_plots_cached_for(ecmwf, station):
-    plots = {}
-    plots[station] = [f'./{station}_{i}.png' for i in ALL_EPSGRAM]
-    past = ecmwf._fetch_available_base_time(fallback=True, timeshift=24)
-    for Station in ecmwf._stations:
-        if Station.name == station:
-            Station.base_time = past
-            Station.plots_cached = True
-            assert ecmwf._download_plots(Station) == plots
+def test_newest_run_from_clock_when_schema_fails(api, ecmwf, monkeypatch):
+
+    def no_schema(url, params=None, timeout=None):
+        if '/schema/' in url:
+            return FakeResponse(500, {})
+        return api.get(url, params, timeout)
+
+    monkeypatch.setattr('opencharts.requests.get', no_schema)
+    newest = ecmwf._newest_run()
+    assert newest.hour in (0, 12) and newest.minute == 0
 
 
-@pytest.mark.parametrize("station", ['Bern'])
-def test_private_download_plots_api_failure(ecmwf, station):
-    plots = {}
-    past = ecmwf._fetch_available_base_time(fallback=True, timeshift=24)
-    with patch.object(ecmwf,
-                      '_request_epsgram_link_for_station',
-                      side_effect=ValueError):
-        for Station in ecmwf._stations:
-            if Station.name == station:
-                Station.base_time = past
-                assert ecmwf._download_plots(Station) == plots
+def test_missing_stations(api, ecmwf):
+    api.fail = {('Basel', e) for e in ALL_EPSGRAM}
+    ecmwf.refresh()
+    assert ecmwf.missing_stations(['Bern', 'Basel']) == ['Basel']
 
 
-@pytest.mark.xfail(reason="May fail due to bad API connection", strict=False)
-@pytest.mark.parametrize("station", ['Engelberg'])
-def test_public_download_plots_for(ecmwf, station):
-    plots = {}
-    plots[station] = [f'./{station}_{i}.png' for i in ecmwf._epsgrams]
-    past = ecmwf._fetch_available_base_time(fallback=True, timeshift=24)
-    for Station in ecmwf._stations:
-        if Station.name == station:
-            Station.base_time = past
-            plots = ecmwf.download_plots([station])
-            assert plots == plots
-            assert Station.plots_cached == True, "plot caching should be active"
-
-
-@pytest.mark.xfail(reason="May fail due to bad API connection", strict=False)
-@pytest.mark.parametrize("station", ['Bettmeralp'])
-def test_download_latest_plots_for(ecmwf, station):
-    expected_plots = {}
-    expected_plots[station] = [f'./{station}_{i}.png' for i in ecmwf._epsgrams]
-    past = ecmwf._fetch_available_base_time(fallback=True, timeshift=36)
-    for Station in ecmwf._stations:
-        if Station.name == station:
-            ecmwf._stations = [Station]
-            Station.base_time = past
-            assert ecmwf.download_latest_plots([
-                station
-            ]) == expected_plots, "Plots should match expected_plots"
-            assert Station.has_been_broadcasted == True, "broadcast flag should be true"
-
-
-def test_download_latest_plots_for_no_subscriptions(ecmwf):
-    station = 'Bern'
-    expected_plots = {}
-    past = ecmwf._fetch_available_base_time(fallback=True, timeshift=36)
-    for Station in ecmwf._stations:
-        if Station.name == station:
-            ecmwf._stations = [Station]
-            Station.base_time = past
-            Station.has_been_broadcasted = False
-            plots = ecmwf.download_latest_plots(['Basel'])
-
-            assert plots == expected_plots, "Plots should match expected_plots"
-            assert Station.has_been_broadcasted == False, "Broadcast flag should be false"
-
-
-def test_download_latest_plots_broadcast_flag(ecmwf):
-    ecmwf._stations = ecmwf._stations[:1]
-    for Station in ecmwf._stations:
-        Station.has_been_broadcasted = True
-        # check that no plots were downloaded
-        assert ecmwf.download_latest_plots([Station.name]) == {}
-
-
-def test_upgrade_basetime_stations_past(ecmwf):
-    ecmwf._stations = ecmwf._stations[:1]
-    past = ecmwf._fetch_available_base_time(fallback=True, timeshift=36)
-    with patch.object(ecmwf,
-                      '_latest_confirmed_run',
-                      return_value=ecmwf._base_time):
-        for Station in ecmwf._stations:
-            Station.base_time = past
-            Station.has_been_broadcasted = True
-            ecmwf.upgrade_basetime_stations()
-            assert Station.base_time != past, "base time should have changed"
-            assert Station.base_time == ecmwf._base_time
-            assert Station.has_been_broadcasted == False, "broadcast flag should be set to false"
-
-
-def test_upgrade_basetime_stations_same_as_global(ecmwf):
-    ecmwf._stations = ecmwf._stations[:1]
-    for Station in ecmwf._stations:
-        Station.has_been_broadcasted = True
-        ecmwf.upgrade_basetime_stations()
-        assert Station.base_time == ecmwf._base_time, "base time should be same as global"
-        assert Station.has_been_broadcasted == True, "broadcast flag should remain untouched"
+def test_one_broken_station_does_not_block_the_others(api, ecmwf):
+    api.fail = {('Bern', e) for e in ALL_EPSGRAM}
+    ecmwf.refresh(priority=['Bern'])
+    assert ecmwf.latest_plots('Bern') is None
+    assert ecmwf.latest_plots('Basel').base_time == RUN_00
+    assert ecmwf.latest_plots('Genève').base_time == RUN_00

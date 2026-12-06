@@ -14,8 +14,11 @@ MAP_ONE_TIME, MAP_SUBSCRIBE, MAP_UNSUBSCRIBE = range(5, 8)
 VALID_SUMMARY_INTERVALS = ['24 HOURS', '7 DAYS', '30 DAYS', '1 YEAR']
 
 BOT_DEFAULT_USER_ID = 999
-BOT_MAX_RESCHEDULE_TIME = 600  # [s]
-BOT_JOBQUEUE_DELAY = 10  # [s]
 
-MAPS_REFRESH_INTERVAL = 60  # [s]
-MAPS_MAX_RESCHEDULE_TIME = 3600  # [s], building all regions can take a while
+# background download of meteograms and map videos
+PREFETCH_INTERVAL = 60  # [s]
+# sending requested plots and broadcasts
+DELIVER_INTERVAL = 15  # [s]
+# how long a request waits for its plots or videos before giving up
+PLOTS_REQUEST_TIMEOUT = 1800  # [s]
+MAPS_REQUEST_TIMEOUT = 3600  # [s], building all regions can take a while
