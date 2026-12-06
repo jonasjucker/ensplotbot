@@ -60,8 +60,8 @@ class PlotBot:
         # filter for all commands of bot, including the ones not in the menu
         all_commands = [c for c, _ in self._menu_commands()
                         ] + ['start', 'stats']
-        self._filter_all_commands = filters.Regex(
-            "^(" + "|".join(f"/{c}" for c in all_commands) + ")$")
+        self._filter_all_commands = filters.Regex("^(" + "|".join(
+            f"/{c}" for c in all_commands) + ")$")
 
         # filter for meaningful messages that are explicitly handled by the bot
         # inverse of all filters above
