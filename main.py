@@ -4,7 +4,7 @@ import yaml
 import sys
 
 from ecmwf import EcmwfApi
-from ecmwf_maps import EcmwfMaps
+from ecmwf_maps import load_map_sets
 from bot import PlotBot
 from logger_config import logger
 from db import Database
@@ -33,7 +33,7 @@ def main():
     ecmwf = EcmwfApi(station_config)
 
     with open('maps.yaml', 'r') as file:
-        maps = EcmwfMaps(yaml.safe_load(file))
+        maps = load_map_sets(yaml.safe_load(file))
 
     config_file = 'config.yml'
 

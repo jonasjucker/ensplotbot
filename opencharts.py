@@ -1,6 +1,8 @@
 """Shared access to the ECMWF Opencharts API."""
 import json
 import os
+import threading
+import time
 
 import requests
 
@@ -12,6 +14,43 @@ PNG_MAGIC = b'\x89PNG\r\n\x1a\n'
 
 class RateLimited(ValueError):
     """The API answered 429 Too many requests."""
+
+
+class RateLimiter:
+    """Spaces API requests and pauses them after a 429.
+
+    The API allows about 12 requests per minute (measured in Dec 2026).
+    One instance is shared by everything that runs in the background, so
+    the budget is not exceeded when several map sets are built.
+    """
+
+    def __init__(self, min_interval=6, cooldown=120):
+        self._min_interval = min_interval
+        self._cooldown = cooldown
+        self._lock = threading.Lock()
+        self._last_request = 0.0
+        self._paused_until = 0.0
+
+    @property
+    def cooldown(self):
+        return self._cooldown
+
+    @property
+    def paused(self):
+        return time.monotonic() < self._paused_until
+
+    def wait(self):
+        with self._lock:
+            wait = self._last_request + self._min_interval - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            self._last_request = time.monotonic()
+
+    def pause(self):
+        self._paused_until = time.monotonic() + self._cooldown
+
+    def resume(self):
+        self._paused_until = 0.0
 
 
 def get_json(link, params=None, raise_on_error=True):

@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 
 from constants import TIME_FORMAT
 from logger_config import logger
-from opencharts import (RateLimited, get_json, schema_default, download_png,
-                        is_png)
+from opencharts import (RateLimited, RateLimiter, get_json, schema_default,
+                        download_png, is_png)
 from video import frames_to_mp4
 
 
@@ -51,10 +51,8 @@ class EcmwfMaps:
     of the bot. Once all frames of a product are on disk the video is
     encoded and the frames are deleted.
 
-    The API rate-limits clients (about 12 requests per minute, measured in
-    Dec 2026) and answers 429 when exceeded. API requests are therefore
-    sequential and spaced by `min_request_interval` seconds; on a 429 the
-    pass stops at once and no request is sent during `cooldown` seconds.
+    API requests go through a `RateLimiter`; on a 429 the pass stops at
+    once and the limiter pauses all map requests for a while.
     """
 
     def __init__(self,
@@ -62,8 +60,7 @@ class EcmwfMaps:
                  data_dir='maps',
                  frame_attempts=2,
                  max_failures_per_pass=8,
-                 min_request_interval=6,
-                 cooldown=120):
+                 limiter=None):
         self.key = config['key']
         self.name = config['name']
         self._projection = config['projection']
@@ -75,10 +72,7 @@ class EcmwfMaps:
         self.products = [MapProduct(**p) for p in config['products']]
 
         self._data_dir = data_dir
-        self._min_request_interval = min_request_interval
-        self._cooldown = cooldown
-        self._last_request = 0.0
-        self._cooldown_until = 0.0
+        self._limiter = limiter if limiter is not None else RateLimiter()
         self._frame_attempts = frame_attempts
         self._max_failures = max_failures_per_pass
 
@@ -123,13 +117,14 @@ class EcmwfMaps:
             logger.debug('Map refresh already running')
             return
         try:
-            if time.monotonic() < self._cooldown_until:
+            if self._limiter.paused:
                 logger.debug('Map refresh paused after rate limit')
                 return
             self._refresh()
         except RateLimited as e:
-            self._cooldown_until = time.monotonic() + self._cooldown
-            logger.warning(f'{e}, pausing map requests for {self._cooldown}s')
+            self._limiter.pause()
+            logger.warning(
+                f'{e}, pausing map requests for {self._limiter.cooldown}s')
         except Exception as e:
             logger.warning(f'Map refresh failed: {e}')
         finally:
@@ -145,7 +140,8 @@ class EcmwfMaps:
         if ready and ready.base_time >= base_time:
             return
 
-        logger.info(f'Building map videos for run {base_time:%Y-%m-%d %H} UTC')
+        logger.info(f'{self.name}: building map videos for run '
+                    f'{base_time:%Y-%m-%d %H} UTC')
         videos = []
         for product in self.products:
             video = self._build_product(product, base_time)
@@ -154,7 +150,8 @@ class EcmwfMaps:
             videos.append(video)
 
         if len(videos) < len(self.products):
-            logger.info('Map videos incomplete, retrying missing frames later')
+            logger.info(f'{self.name}: map videos incomplete, '
+                        'retrying missing frames later')
             return
 
         with self._state_lock:
@@ -163,7 +160,8 @@ class EcmwfMaps:
                 self._broadcasted_base_time = base_time
             self._ready = MapVideoSet(base_time, tuple(videos))
             self._file_ids = {}
-        logger.info(f'Map videos ready for run {base_time:%Y-%m-%d %H} UTC')
+        logger.info(f'{self.name}: map videos ready for run '
+                    f'{base_time:%Y-%m-%d %H} UTC')
         self._cleanup(keep=base_time)
 
     def _latest_complete_run(self, known_complete=None):
@@ -299,15 +297,8 @@ class EcmwfMaps:
         except (KeyError, TypeError):
             raise ValueError(f'No link for {product.product} step {step}')
 
-    def _throttle(self):
-        wait = self._last_request + self._min_request_interval - time.monotonic(
-        )
-        if wait > 0:
-            time.sleep(wait)
-        self._last_request = time.monotonic()
-
     def _get_json(self, link, params):
-        self._throttle()
+        self._limiter.wait()
         return get_json(link, params)
 
     def _cleanup(self, keep):
@@ -318,3 +309,17 @@ class EcmwfMaps:
             if entry != keep_dir:
                 shutil.rmtree(os.path.join(self._data_dir, entry),
                               ignore_errors=True)
+
+
+def load_map_sets(config, data_dir='maps'):
+    """One EcmwfMaps per region of maps.yaml, all sharing one rate limit."""
+    shared = {k: v for k, v in config.items() if k != 'regions'}
+    limiter = RateLimiter()
+    return [
+        EcmwfMaps({
+            **shared,
+            **region
+        },
+                  data_dir=os.path.join(data_dir, region['key']),
+                  limiter=limiter) for region in config['regions']
+    ]

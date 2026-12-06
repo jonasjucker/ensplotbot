@@ -62,24 +62,17 @@ import asyncio
 import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from telegram.ext import ExtBot
+from telegram.ext import ConversationHandler, ExtBot
 
+from constants import MAP_ONE_TIME, MAP_SUBSCRIBE, MAP_UNSUBSCRIBE
 from ecmwf_maps import EcmwfMaps, MapVideo, MapVideoSet
 
 MAP_CONFIG = {
-    'key':
-    'central_europe',
-    'name':
-    'Central Europe',
-    'projection':
-    'opencharts_central_europe',
-    'step_interval':
-    6,
-    'last_step':
-    240,
+    'step_interval': 6,
+    'last_step': 240,
     'products': [{
-        'key': 't500',
-        'label': '500 hPa temperature',
+        'key': 't850',
+        'label': '850 hPa temperature',
         'product': 'medium-t-z',
     }, {
         'key': 'snowfall',
@@ -89,21 +82,41 @@ MAP_CONFIG = {
     }],
 }
 
+REGIONS = [('central_europe', 'Central Europe'), ('europe', 'Europe')]
 
-@pytest.fixture
-def maps(tmp_path):
-    maps = EcmwfMaps(MAP_CONFIG, data_dir=str(tmp_path))
-    videos = []
-    for key in ['t500', 'snowfall']:
-        path = tmp_path / f'{key}.mp4'
-        path.write_bytes(b'fake video')
-        videos.append(MapVideo(key, key, str(path), 1200, 1080, 10))
-    maps._ready = MapVideoSet(datetime.datetime(2026, 12, 6, 0), tuple(videos))
+
+def make_maps(tmp_path, key, name, ready=True):
+    maps = EcmwfMaps({
+        **MAP_CONFIG, 'key': key,
+        'name': name,
+        'projection': f'opencharts_{key}'
+    },
+                     data_dir=str(tmp_path / key))
+    if ready:
+        videos = []
+        for product in ['t850', 'snowfall']:
+            path = tmp_path / f'{key}_{product}.mp4'
+            path.write_bytes(b'fake video')
+            videos.append(MapVideo(product, product, str(path), 1200, 1080,
+                                   16))
+        maps._ready = MapVideoSet(datetime.datetime(2026, 12, 6, 0),
+                                  tuple(videos))
     return maps
 
 
 @pytest.fixture
-def map_bot(station_config, maps, tmp_path):
+def map_sets(tmp_path):
+    return [make_maps(tmp_path, key, name) for key, name in REGIONS]
+
+
+@pytest.fixture
+def subscribers():
+    # map_set key -> list of user ids
+    return {key: [] for key, _ in REGIONS}
+
+
+@pytest.fixture
+def map_bot(station_config, map_sets, subscribers, tmp_path):
     config_file = tmp_path / "test_config.yml"
     config_file.write_text(
         yaml.dump({
@@ -113,18 +126,28 @@ def map_bot(station_config, maps, tmp_path):
             }
         }))
     db = MagicMock()
-    db.get_map_subscribers.return_value = []
-    return PlotBot(str(config_file), station_config, db=db, maps=maps)
+    db.get_map_subscribers.side_effect = lambda key: subscribers[key]
+    return PlotBot(str(config_file), station_config, db=db, maps=map_sets)
 
 
-def make_update(user_id=42):
+def make_update(text, user_id=42):
     update = MagicMock()
+    update.message.text = text
     update.message.from_user.id = user_id
     update.message.from_user.first_name = 'Test'
     update.message.chat_id = user_id
     update.message.reply_text = AsyncMock()
     update.message.reply_markdown = AsyncMock()
     return update
+
+
+def keyboard_names(update):
+    markup = update.message.reply_text.call_args.kwargs['reply_markup']
+    return [row[0].text for row in markup.keyboard]
+
+
+def job_names(bot):
+    return [job.name for job in bot.app.job_queue.jobs()]
 
 
 def sent_message(file_id):
@@ -134,89 +157,141 @@ def sent_message(file_id):
 
 
 def test_map_jobs_scheduled(map_bot):
-    names = [job.name for job in map_bot.app.job_queue.jobs()]
-    assert 'refresh maps' in names
-    assert 'broadcast maps' in names
+    assert 'refresh maps' in job_names(map_bot)
+    assert 'broadcast maps' in job_names(map_bot)
 
 
 def test_no_map_jobs_without_maps(bot):
-    names = [job.name for job in bot.app.job_queue.jobs()]
-    assert 'refresh maps' not in names
+    assert 'refresh maps' not in job_names(bot)
+
+
+def test_help_lists_map_regions(map_bot):
+    update = make_update('/help')
+    asyncio.run(map_bot._help(update, None))
+    text = update.message.reply_markdown.call_args[0][0]
+    assert 'Central Europe or Europe' in text
+    assert '/subscribe\\_maps' in text
+
+
+def test_choose_map_region_for_one_time_request(map_bot):
+    update = make_update('/maps')
+    state = asyncio.run(map_bot._choose_map_region(update, None))
+    assert state == MAP_ONE_TIME
+    assert keyboard_names(update) == ['Central Europe', 'Europe']
+
+
+def test_choose_map_region_subscribe_hides_subscribed(map_bot, subscribers):
+    subscribers['europe'] = [42]
+    update = make_update('/subscribe_maps')
+    state = asyncio.run(map_bot._choose_map_region(update, None))
+    assert state == MAP_SUBSCRIBE
+    assert keyboard_names(update) == ['Central Europe']
+
+
+def test_choose_map_region_subscribe_all_subscribed(map_bot, subscribers):
+    subscribers['europe'] = [42]
+    subscribers['central_europe'] = [42]
+    update = make_update('/subscribe_maps')
+    state = asyncio.run(map_bot._choose_map_region(update, None))
+    assert state == ConversationHandler.END
+
+
+def test_choose_map_region_unsubscribe_only_subscribed(map_bot, subscribers):
+    subscribers['europe'] = [42]
+    update = make_update('/unsubscribe_maps')
+    state = asyncio.run(map_bot._choose_map_region(update, None))
+    assert state == MAP_UNSUBSCRIBE
+    assert keyboard_names(update) == ['Europe']
+
+
+def test_choose_map_region_unsubscribe_nothing(map_bot):
+    update = make_update('/unsubscribe_maps')
+    state = asyncio.run(map_bot._choose_map_region(update, None))
+    assert state == ConversationHandler.END
 
 
 def test_subscribe_maps(map_bot):
-    update = make_update()
-    asyncio.run(map_bot._subscribe_maps(update, None))
-    map_bot._db.add_map_subscription.assert_called_once_with(
-        'central_europe', 42)
-    assert 'maps_subscription_42' in [
-        job.name for job in map_bot.app.job_queue.jobs()
-    ]
-
-
-def test_subscribe_maps_twice(map_bot):
-    map_bot._db.get_map_subscribers.return_value = [42]
-    update = make_update()
-    asyncio.run(map_bot._subscribe_maps(update, None))
-    map_bot._db.add_map_subscription.assert_not_called()
-    assert 'already subscribed' in update.message.reply_text.call_args[0][0]
+    state = asyncio.run(map_bot._subscribe_maps(make_update('Europe'), None))
+    assert state == ConversationHandler.END
+    map_bot._db.add_map_subscription.assert_called_once_with('europe', 42)
+    assert 'maps_subscription_europe_42' in job_names(map_bot)
 
 
 def test_unsubscribe_maps(map_bot):
-    map_bot._db.get_map_subscribers.return_value = [42]
-    asyncio.run(map_bot._unsubscribe_maps(make_update(), None))
+    asyncio.run(
+        map_bot._unsubscribe_maps(make_update('Central Europe'), None))
     map_bot._db.remove_map_subscription.assert_called_once_with(
         'central_europe', 42)
 
 
-def test_unsubscribe_maps_not_subscribed(map_bot):
-    update = make_update()
-    asyncio.run(map_bot._unsubscribe_maps(update, None))
-    map_bot._db.remove_map_subscription.assert_not_called()
-    assert 'not subscribed' in update.message.reply_text.call_args[0][0]
-
-
 def test_request_maps_schedules_job(map_bot):
-    asyncio.run(map_bot._request_maps(make_update(7), None))
-    assert 'maps_one_time_7' in [
-        job.name for job in map_bot.app.job_queue.jobs()
-    ]
+    asyncio.run(map_bot._request_maps(make_update('Europe', 7), None))
+    assert 'maps_one_time_europe_7' in job_names(map_bot)
 
 
-def test_send_map_videos_uploads_once_then_reuses_file_id(map_bot, maps):
+def test_request_maps_not_ready_yet(map_bot, tmp_path):
+    map_bot._map_sets['Europe'] = make_maps(tmp_path,
+                                            'europe',
+                                            'Europe',
+                                            ready=False)
+    update = make_update('Europe')
+    asyncio.run(map_bot._request_maps(update, None))
+    assert 'still being prepared' in update.message.reply_text.call_args[0][
+        0]
+
+
+def test_send_map_videos_uploads_once_then_reuses_file_id(map_bot, map_sets):
+    maps = map_sets[1]
     video_set = maps.latest_videos()
     send = AsyncMock(return_value=[sent_message('id1'), sent_message('id2')])
     with patch.object(ExtBot, 'send_media_group', send):
-        asyncio.run(map_bot._send_map_videos(video_set, 1))
+        asyncio.run(map_bot._send_map_videos(maps, video_set, 1))
         first = send.call_args.kwargs['media']
         assert first[0].media.input_file_content == b'fake video'
 
-        asyncio.run(map_bot._send_map_videos(video_set, 2))
+        asyncio.run(map_bot._send_map_videos(maps, video_set, 2))
         second = send.call_args.kwargs['media']
         assert [m.media for m in second] == ['id1', 'id2']
-        assert 'Central Europe' in second[0].caption
+        assert 'Europe · run' in second[0].caption
+    # the other region still uploads its own files
+    assert map_sets[0].file_id(map_sets[0].latest_videos().videos[0].path) \
+        is None
 
 
-def test_broadcast_maps_sends_once_to_each_subscriber(map_bot, maps):
-    map_bot._db.get_map_subscribers.return_value = [1, 2]
+def test_broadcast_maps_sends_each_region_to_its_subscribers(
+        map_bot, subscribers):
+    subscribers['central_europe'] = [1, 2]
+    subscribers['europe'] = [2]
     send = AsyncMock(return_value=[])
     with patch.object(ExtBot, 'send_media_group', send):
         asyncio.run(map_bot._broadcast_maps(None))
-        assert [c.kwargs['chat_id'] for c in send.call_args_list] == [1, 2]
+        assert [c.kwargs['chat_id'] for c in send.call_args_list] == [1, 2, 2]
+        # nothing is sent twice
         asyncio.run(map_bot._broadcast_maps(None))
-        assert send.call_count == 2
+        assert send.call_count == 3
 
 
-def test_broadcast_maps_nothing_pending(map_bot, maps):
-    maps.mark_broadcasted(maps.latest_videos().base_time)
+def test_broadcast_maps_nothing_pending(map_bot, map_sets, subscribers):
+    subscribers['europe'] = [1]
+    for maps in map_sets:
+        maps.mark_broadcasted(maps.latest_videos().base_time)
     send = AsyncMock()
     with patch.object(ExtBot, 'send_media_group', send):
         asyncio.run(map_bot._broadcast_maps(None))
     send.assert_not_called()
 
 
-def test_send_map_videos_error_is_logged(map_bot, maps):
+def test_refresh_all_maps_one_after_the_other(map_bot, map_sets):
+    order = []
+    for maps in map_sets:
+        maps.refresh = lambda name=maps.name: order.append(name)
+    map_bot._refresh_all_maps()
+    assert order == ['Central Europe', 'Europe']
+
+
+def test_send_map_videos_error_is_logged(map_bot, map_sets):
     send = AsyncMock(side_effect=Exception('blocked by user'))
     with patch.object(ExtBot, 'send_media_group', send):
         # must not raise, otherwise the broadcast stops for everyone
-        asyncio.run(map_bot._send_map_videos(maps.latest_videos(), 1))
+        maps = map_sets[0]
+        asyncio.run(map_bot._send_map_videos(maps, maps.latest_videos(), 1))

@@ -10,7 +10,8 @@ from PIL import Image
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from constants import TIME_FORMAT
-from ecmwf_maps import EcmwfMaps
+from ecmwf_maps import EcmwfMaps, load_map_sets
+from opencharts import RateLimiter
 
 CONFIG = {
     'key':
@@ -136,7 +137,7 @@ def api(monkeypatch):
 def maps(tmp_path):
     return EcmwfMaps(CONFIG,
                      data_dir=str(tmp_path / 'maps'),
-                     min_request_interval=0,
+                     limiter=RateLimiter(min_interval=0),
                      frame_attempts=1)
 
 
@@ -262,7 +263,7 @@ def test_rate_limit_pauses_requests(maps, api):
     maps.refresh()  # still in cooldown, no request at all
     assert len(api.calls) == calls
 
-    maps._cooldown_until = 0
+    maps._limiter.resume()
     maps.refresh()
     assert maps.latest_videos() is not None
 
@@ -294,7 +295,7 @@ def test_existing_video_is_reused_after_restart(maps, api, tmp_path):
     maps.refresh()
     restarted = EcmwfMaps(CONFIG,
                           data_dir=str(tmp_path / 'maps'),
-                          min_request_interval=0)
+                          limiter=RateLimiter(min_interval=0))
     api.calls.clear()
     restarted.refresh()
     assert restarted.latest_videos() is not None
@@ -319,3 +320,38 @@ def test_caption(maps, api):
     assert video_set.caption(
         video_set.videos[0], maps.name
     ) == '500 hPa temperature\nCentral Europe · run Sun 06 Dec 2026 00 UTC'
+
+
+def test_load_map_sets(tmp_path):
+    config = {k: v for k, v in CONFIG.items()
+              if k not in ('key', 'name', 'projection')}
+    config['regions'] = [{
+        'key': 'central_europe',
+        'name': 'Central Europe',
+        'projection': 'opencharts_central_europe'
+    }, {
+        'key': 'europe',
+        'name': 'Europe',
+        'projection': 'opencharts_europe'
+    }]
+    central, europe = load_map_sets(config, data_dir=str(tmp_path))
+    assert (central.name, europe.name) == ('Central Europe', 'Europe')
+    assert europe._projection == 'opencharts_europe'
+    assert europe.products == central.products
+    # separate folders, one shared rate limit
+    assert central._data_dir != europe._data_dir
+    assert central._limiter is europe._limiter
+
+
+def test_rate_limit_pauses_other_regions(tmp_path, api):
+    limiter = RateLimiter(min_interval=0)
+    central = EcmwfMaps(CONFIG, data_dir=str(tmp_path / 'a'), limiter=limiter)
+    europe = EcmwfMaps({**CONFIG, 'key': 'europe', 'name': 'Europe'},
+                       data_dir=str(tmp_path / 'b'),
+                       limiter=limiter)
+    api.rate_limited = True
+    central.refresh()
+    api.rate_limited = False
+    calls = len(api.calls)
+    europe.refresh()
+    assert len(api.calls) == calls

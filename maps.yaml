@@ -1,9 +1,15 @@
 # Map products from the ECMWF Opencharts API that are turned into videos.
 # Products and their parameters are listed at
 # https://charts.ecmwf.int/opencharts-api/v1/swagger-ui/?package=opencharts&product=<product>
-key: central_europe
-name: Central Europe
-projection: opencharts_central_europe
+#
+# Every region gets one video per product. Users subscribe per region.
+regions:
+  - key: central_europe
+    name: Central Europe
+    projection: opencharts_central_europe
+  - key: europe
+    name: Europe
+    projection: opencharts_europe
 # only the 00 and 12 UTC runs reach +240h, the 06 and 18 UTC runs stop at +144h
 run_hours: [0, 12]
 step_interval: 6
