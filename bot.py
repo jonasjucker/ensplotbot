@@ -520,8 +520,7 @@ class PlotBot:
         user = update.message.from_user
         if user.id in self._db.get_map_subscribers(self._maps.key):
             await update.message.reply_text(
-                f"You are already subscribed for the {self._maps.name} maps."
-            )
+                f"You are already subscribed for the {self._maps.name} maps.")
             return
         self._db.add_map_subscription(self._maps.key, user.id)
         await update.message.reply_text(
@@ -585,7 +584,8 @@ class PlotBot:
             file_id = self._maps.file_id(video.path)
             media.append(
                 InputMediaVideo(
-                    media=file_id if file_id else Path(video.path).read_bytes(),
+                    media=file_id
+                    if file_id else Path(video.path).read_bytes(),
                     filename=None if file_id else Path(video.path).name,
                     caption=video_set.caption(video, self._maps.name),
                     width=video.width,

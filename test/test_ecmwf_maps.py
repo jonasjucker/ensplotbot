@@ -12,14 +12,21 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from ecmwf_maps import EcmwfMaps, TIME_FORMAT
 
 CONFIG = {
-    'key': 'central_europe',
-    'name': 'Central Europe',
-    'projection': 'opencharts_central_europe',
+    'key':
+    'central_europe',
+    'name':
+    'Central Europe',
+    'projection':
+    'opencharts_central_europe',
     'run_hours': [0, 12],
-    'step_interval': 6,
-    'last_step': 24,
-    'fps': 4,
-    'video_width': 40,
+    'step_interval':
+    6,
+    'last_step':
+    24,
+    'fps':
+    4,
+    'video_width':
+    40,
     'products': [
         {
             'key': 't500',
@@ -185,8 +192,8 @@ def test_refresh_builds_all_videos(maps, api):
         assert os.path.getsize(video.path) > 0
         assert (video.width, video.height) == (40, 30)
         # frames are removed once the video is encoded
-        assert not os.path.exists(os.path.join(os.path.dirname(video.path),
-                                               video.key))
+        assert not os.path.exists(
+            os.path.join(os.path.dirname(video.path), video.key))
 
 
 def test_first_set_after_startup_is_not_broadcast(maps, api):

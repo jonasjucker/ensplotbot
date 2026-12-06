@@ -151,7 +151,8 @@ class Database:
         """
         subscribers = self._select_with_values(sql, (map_set, ))
         if subscribers:
-            return sorted([subscriber['user_id'] for subscriber in subscribers])
+            return sorted(
+                [subscriber['user_id'] for subscriber in subscribers])
         else:
             return []
 

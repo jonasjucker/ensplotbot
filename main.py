@@ -39,11 +39,7 @@ def main():
 
     db = Database(config_file)
 
-    bot = PlotBot(config_file,
-                  station_config,
-                  db=db,
-                  ecmwf=ecmwf,
-                  maps=maps)
+    bot = PlotBot(config_file, station_config, db=db, ecmwf=ecmwf, maps=maps)
     bot.start()
 
     # we only end up here if the bot had an error

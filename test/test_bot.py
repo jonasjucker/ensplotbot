@@ -67,11 +67,16 @@ from telegram.ext import ExtBot
 from ecmwf_maps import EcmwfMaps, MapVideo, MapVideoSet
 
 MAP_CONFIG = {
-    'key': 'central_europe',
-    'name': 'Central Europe',
-    'projection': 'opencharts_central_europe',
-    'step_interval': 6,
-    'last_step': 240,
+    'key':
+    'central_europe',
+    'name':
+    'Central Europe',
+    'projection':
+    'opencharts_central_europe',
+    'step_interval':
+    6,
+    'last_step':
+    240,
     'products': [{
         'key': 't500',
         'label': '500 hPa temperature',
@@ -93,8 +98,7 @@ def maps(tmp_path):
         path = tmp_path / f'{key}.mp4'
         path.write_bytes(b'fake video')
         videos.append(MapVideo(key, key, str(path), 1200, 1080, 10))
-    maps._ready = MapVideoSet(datetime.datetime(2026, 12, 6, 0),
-                              tuple(videos))
+    maps._ready = MapVideoSet(datetime.datetime(2026, 12, 6, 0), tuple(videos))
     return maps
 
 

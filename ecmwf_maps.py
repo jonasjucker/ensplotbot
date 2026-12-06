@@ -204,8 +204,7 @@ class EcmwfMaps:
         return base_time
 
     def _previous_run(self, base_time):
-        return self._floor_to_run_hour(base_time -
-                                       datetime.timedelta(hours=1))
+        return self._floor_to_run_hour(base_time - datetime.timedelta(hours=1))
 
     def _run_complete(self, base_time):
         for product in self.products:
@@ -329,7 +328,8 @@ class EcmwfMaps:
             raise ValueError(f'No link for {product.product} step {step}')
 
     def _throttle(self):
-        wait = self._last_request + self._min_request_interval - time.monotonic()
+        wait = self._last_request + self._min_request_interval - time.monotonic(
+        )
         if wait > 0:
             time.sleep(wait)
         self._last_request = time.monotonic()
