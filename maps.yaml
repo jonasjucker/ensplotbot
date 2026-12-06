@@ -8,15 +8,15 @@ projection: opencharts_central_europe
 run_hours: [0, 12]
 step_interval: 6
 last_step: 240
-fps: 4
+fps: 2.5
 video_width: 1200
 products:
-  - key: t500
-    label: 500 hPa temperature and geopotential
+  - key: t850
+    label: 850 hPa temperature and geopotential
     product: medium-t-z
     first_step: 0
     params:
-      level: 500
+      level: 850
   - key: snowfall
     label: Snowfall (last 6h)
     product: medium-snowfall

@@ -10,7 +10,7 @@ I am a Telegram bot that provides ECMWF meteograms for various locations in Swit
 - Request one-time ECMWF meteograms for specific locations.
 - View available locations
 - Unsubscribe from daily forecasts
-- Forecast map videos for Central Europe (500 hPa temperature, snowfall, precipitation), on request with `/maps` or twice a day with `/subscribe_maps`
+- Forecast map videos for Central Europe (850 hPa temperature, snowfall, precipitation), on request with `/maps` or twice a day with `/subscribe_maps`
 
 ## Map videos
 

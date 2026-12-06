@@ -266,7 +266,7 @@ class PlotBot:
                     \n- To subscribe type /subscribe. \
                     \n- To request a forecast type /plots. \
                     \n- To unsubscribe type /unsubscribe. \
-                    \n- To get forecast map videos for Central Europe (500 hPa temperature, snowfall, precipitation) type /maps. \
+                    \n- To get forecast map videos for Central Europe (850 hPa temperature, snowfall, precipitation) type /maps. \
                     \n- To subscribe for the map videos type /subscribe\\_maps, to unsubscribe type /unsubscribe\\_maps. \
                     \n- To get this message type /help. \
                     \n- To cancel any operation type /cancel. \
