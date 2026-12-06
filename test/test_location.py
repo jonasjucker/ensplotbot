@@ -7,7 +7,6 @@ import os
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from location import APILocation
-from constants import ALL_EPSGRAM
 
 
 @pytest.fixture
@@ -57,23 +56,31 @@ def test_init_location():
                            lon=8.0,
                            region="Zurich")
     assert location.name == "TestStation"
+    assert location.api_name == "TestStation"
     assert location.lat == 47.0
     assert location.lon == 8.0
     assert location.region == "Zurich"
-    assert location.base_time is None
-    assert location.has_been_broadcasted is True
-    assert location.plots_cached is False
-    assert location.all_plots == [
-        f'./TestStation_{i}.png' for i in ALL_EPSGRAM
-    ]
+    # nothing downloaded or sent yet
+    assert location.ready is None
+    assert location.broadcasted_base_time is None
+    assert location.retry_after == 0.0
 
 
-def test_upgrade_basetime():
-    location = APILocation(name="TestStation",
-                           lat=47.0,
-                           lon=8.0,
-                           region="Zurich")
-    location.upgrade_basetime("2023-10-01 12:00")
-    assert location.base_time == "2023-10-01 12:00"
-    assert location.has_been_broadcasted is False
-    assert location.plots_cached is False
+def test_init_location_with_api_name():
+    location = APILocation(name="Genève",
+                           api_name="Gen%C3%A8ve",
+                           lat=46.2,
+                           lon=6.1,
+                           region="Romandie")
+    assert location.name == "Genève"
+    assert location.api_name == "Gen%C3%A8ve"
+
+
+def test_map_regions_do_not_clash_with_stations(station_config):
+    # the keyboards tell stations, regions and map regions apart by name
+    with open('maps.yaml', 'r') as file:
+        map_names = {r['name'] for r in yaml.safe_load(file)['regions']}
+    names = {s['name'] for s in station_config}
+    regions = {s['region'] for s in station_config}
+    assert not map_names & names
+    assert not map_names & regions
