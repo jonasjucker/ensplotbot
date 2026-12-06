@@ -16,7 +16,6 @@ I am a Telegram bot that provides ECMWF meteograms for various locations in Swit
 
 For every 00 and 12 UTC run the bot downloads the map products listed in [maps.yaml](maps.yaml) from the [Opencharts API](https://charts.ecmwf.int/opencharts-api/v1/swagger-ui/?package=opencharts), one frame every 6 hours up to +240h, and turns each product into an MP4. The videos are sent to subscribers as soon as the last step of every product is available.
 
-- The API allows about 12 requests per minute and answers `429 Too many requests` above that. Map requests are therefore sent one at a time, at least 6 s apart, and paused for 2 minutes after a `429`. Building a full set takes about 15 minutes.
 - Frames are kept in `maps/` until their video is encoded. If a download fails, only the missing frames are fetched on the next attempt, also after a restart.
 - Downloading and encoding run in a background thread, so the bot keeps answering in the meantime.
 

@@ -1,3 +1,7 @@
+OPENCHARTS_API_URL = 'https://charts.ecmwf.int/opencharts-api/v1/'
+OPENCHARTS_TIMEOUT = 60  # [s]
+TIME_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
+
 D10_PLUME = 'classical_plume'
 D10_EPS = 'classical_10d'
 D15_EPS = 'classical_15d'

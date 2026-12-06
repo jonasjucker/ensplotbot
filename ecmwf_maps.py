@@ -6,17 +6,11 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-import requests
-
+from constants import TIME_FORMAT
 from logger_config import logger
+from opencharts import (RateLimited, get_json, schema_default, download_png,
+                        is_png)
 from video import frames_to_mp4
-
-PNG_MAGIC = b'\x89PNG\r\n\x1a\n'
-TIME_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
-
-
-class RateLimited(ValueError):
-    """The API answered 429 Too many requests."""
 
 
 @dataclass(frozen=True)
@@ -63,12 +57,9 @@ class EcmwfMaps:
     pass stops at once and no request is sent during `cooldown` seconds.
     """
 
-    API_URL = 'https://charts.ecmwf.int/opencharts-api/v1/'
-
     def __init__(self,
                  config,
                  data_dir='maps',
-                 request_timeout=60,
                  frame_attempts=2,
                  max_failures_per_pass=8,
                  min_request_interval=6,
@@ -88,7 +79,6 @@ class EcmwfMaps:
         self._cooldown = cooldown
         self._last_request = 0.0
         self._cooldown_until = 0.0
-        self._timeout = request_timeout
         self._frame_attempts = frame_attempts
         self._max_failures = max_failures_per_pass
 
@@ -190,11 +180,8 @@ class EcmwfMaps:
             'product': product,
             'package': 'opencharts'
         })
-        parameters = schema['paths'][f'/products/{product}/']['get'][
-            'parameters']
-        default = next(p['schema']['default'] for p in parameters
-                       if p['name'] == 'base_time')
-        newest = datetime.datetime.strptime(default, TIME_FORMAT)
+        newest = datetime.datetime.strptime(
+            schema_default(schema, product, 'base_time'), TIME_FORMAT)
         return self._floor_to_run_hour(newest)
 
     def _floor_to_run_hour(self, base_time):
@@ -243,7 +230,7 @@ class EcmwfMaps:
         steps = self.steps(product)
         frames = [self._frame_path(product, base_time, s) for s in steps]
         missing = [(s, p) for s, p in zip(steps, frames)
-                   if not self._frame_ok(p)]
+                   if not is_png(p)]
 
         if missing:
             logger.info(f'{product.label}: fetching {len(missing)} of '
@@ -263,7 +250,7 @@ class EcmwfMaps:
                                     'stopping this pass')
                         break
 
-            still_missing = sum(not self._frame_ok(p) for p in frames)
+            still_missing = sum(not is_png(p) for p in frames)
             if still_missing:
                 logger.info(f'{product.label}: {still_missing} of '
                             f'{len(frames)} frames still missing')
@@ -284,14 +271,6 @@ class EcmwfMaps:
         shutil.rmtree(os.path.dirname(frames[0]), ignore_errors=True)
         return video
 
-    @staticmethod
-    def _frame_ok(path):
-        try:
-            with open(path, 'rb') as f:
-                return f.read(len(PNG_MAGIC)) == PNG_MAGIC
-        except OSError:
-            return False
-
     def _download_frame(self, product, base_time, step, path):
         last_error = None
         for attempt in range(self._frame_attempts):
@@ -300,17 +279,11 @@ class EcmwfMaps:
             try:
                 href = self._frame_link(product, base_time, step)
                 # the image itself is static content, not rate-limited
-                image = requests.get(href, timeout=self._timeout)
-                if not image.ok or not image.content.startswith(PNG_MAGIC):
-                    raise ValueError(f'Invalid image from {href}')
-                tmp = f'{path}.part'
-                with open(tmp, 'wb') as f:
-                    f.write(image.content)
-                os.replace(tmp, path)
+                download_png(href, path)
                 return
             except RateLimited:
                 raise
-            except (ValueError, requests.RequestException) as e:
+            except ValueError as e:
                 last_error = e
         raise ValueError(f'Download failed: {last_error}')
 
@@ -335,20 +308,8 @@ class EcmwfMaps:
         self._last_request = time.monotonic()
 
     def _get_json(self, link, params):
-        url = f'{self.API_URL}{link}'
         self._throttle()
-        try:
-            result = requests.get(url, params=params, timeout=self._timeout)
-        except requests.RequestException as e:
-            raise ValueError(f'Request failed for {url}: {e}')
-        if result.status_code == 429:
-            raise RateLimited(f'Rate limited by {url}')
-        if not result.ok:
-            raise ValueError(f'Request failed for {url} {params}')
-        try:
-            return result.json()
-        except json.decoder.JSONDecodeError:
-            raise ValueError(f'JSONDecodeError for {url}')
+        return get_json(link, params)
 
     def _cleanup(self, keep):
         if not os.path.isdir(self._data_dir):

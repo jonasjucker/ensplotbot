@@ -1,11 +1,10 @@
-import requests
-import json
 import datetime
 import retry
 
 import pandas as pd
 
-from constants import ALL_EPSGRAM
+from constants import ALL_EPSGRAM, TIME_FORMAT
+from opencharts import get_json, schema_default, download_png
 from location import APILocation
 from logger_config import logger
 
@@ -14,11 +13,10 @@ class EcmwfApi():
 
     def __init__(self, station_config):
 
-        self._API_URL = "https://charts.ecmwf.int/opencharts-api/v1/"
         self._stations = [
             APILocation(**station_data) for station_data in station_config
         ]
-        self._time_format = '%Y-%m-%dT%H:%M:%SZ'
+        self._time_format = TIME_FORMAT
         self._base_time = self._fetch_available_base_time(fallback=True,
                                                           timeshift=0)
 
@@ -63,9 +61,8 @@ class EcmwfApi():
     def _fetch_available_base_time(self, fallback=False, timeshift=0):
         link = "schema/?product=opencharts_meteogram&package=openchart"
         try:
-            run = self._get_from_API(
-                link, retry=False)['paths']['/products/opencharts_meteogram/'][
-                    'get']['parameters'][1]['schema']['default']
+            run = schema_default(self._get_from_API(link, retry=False),
+                                 'opencharts_meteogram', 'base_time')
         except ValueError:
             if fallback:
                 run = self._first_guess_base_time()
@@ -115,17 +112,7 @@ class EcmwfApi():
         return self._get_with_request(link, raise_on_error)
 
     def _get_with_request(self, link, raise_on_error=True):
-        get = '{}{}'.format(self._API_URL, link)
-        logger.debug('GET {}'.format(get))
-        result = requests.get(get)
-
-        if not result.ok and raise_on_error:
-            raise ValueError('Request failed for {}'.format(get))
-        else:
-            try:
-                return result.json()
-            except json.decoder.JSONDecodeError:
-                raise ValueError('JSONDecodeError for {}'.format(get))
+        return get_json(link, raise_on_error=raise_on_error)
 
     def _get_API_data_for_epsgram(self,
                                   station,
@@ -149,12 +136,8 @@ class EcmwfApi():
         return data["data"]["link"]["href"]
 
     def _save_image_of_station(self, image_api, station, eps_type):
-        image = requests.get(image_api)
-        file = "./{}_{}.png".format(station.name, eps_type)
-        with open(file, "wb") as img:
-            img.write(image.content)
-        logger.debug("image saved in {}".format(file))
-        return file
+        return download_png(image_api,
+                            "./{}_{}.png".format(station.name, eps_type))
 
     def download_plots(self, requested_stations):
         plots_for_broadcast = {}

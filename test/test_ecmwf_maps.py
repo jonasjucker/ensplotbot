@@ -9,7 +9,8 @@ from PIL import Image
 # Add the parent directory to the sys.path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from ecmwf_maps import EcmwfMaps, TIME_FORMAT
+from constants import TIME_FORMAT
+from ecmwf_maps import EcmwfMaps
 
 CONFIG = {
     'key':
@@ -127,7 +128,7 @@ class FakeApi:
 @pytest.fixture
 def api(monkeypatch):
     fake = FakeApi()
-    monkeypatch.setattr('ecmwf_maps.requests.get', fake.get)
+    monkeypatch.setattr('opencharts.requests.get', fake.get)
     return fake
 
 
@@ -274,7 +275,7 @@ def test_rate_limit_during_download_stops_pass(maps, api, monkeypatch):
             api.rate_limited = True
         return original(url, params, timeout)
 
-    monkeypatch.setattr('ecmwf_maps.requests.get', limited_after_some_calls)
+    monkeypatch.setattr('opencharts.requests.get', limited_after_some_calls)
     maps.refresh()
     assert maps.latest_videos() is None
     # nothing is requested after the 429

@@ -402,8 +402,9 @@ class PlotBot:
         )
         self._db.add_subscription(msg_text, user.id)
 
-        self._schedule_process_request(f"subscription_{msg_text}_{user.id}",
-                                       data=(user.id, msg_text))
+        self._schedule_job(self._process_request,
+                           f"subscription_{msg_text}_{user.id}",
+                           data=(user.id, msg_text))
         logger.info(f' {user.first_name} subscribed for Station {msg_text}')
 
         self._db.log_activity(
@@ -414,11 +415,17 @@ class PlotBot:
 
         return ConversationHandler.END
 
-    def _schedule_process_request(self, job_name, data):
-        self.app.job_queue.run_repeating(self._process_request,
-                                         first=BOT_JOBQUEUE_DELAY,
+    def _schedule_job(self,
+                      callback,
+                      job_name,
+                      data,
+                      first=BOT_JOBQUEUE_DELAY,
+                      last=BOT_MAX_RESCHEDULE_TIME):
+        # repeat every minute until the callback removes the job or `last`
+        self.app.job_queue.run_repeating(callback,
+                                         first=first,
                                          interval=60,
-                                         last=BOT_MAX_RESCHEDULE_TIME,
+                                         last=last,
                                          name=job_name,
                                          data=data)
         logger.debug(f"Scheduled job {job_name} with data {data}")
@@ -433,9 +440,9 @@ class PlotBot:
             reply_markup=ReplyKeyboardRemove(),
         )
 
-        self._schedule_process_request(
-            f"one_time_forecast_{msg_text}_{user.id}",
-            data=(user.id, msg_text))
+        self._schedule_job(self._process_request,
+                           f"one_time_forecast_{msg_text}_{user.id}",
+                           data=(user.id, msg_text))
         logger.info(
             f' {user.first_name} requested forecast for Station {msg_text}')
 
@@ -507,14 +514,8 @@ class PlotBot:
 
     async def _request_maps(self, update: Update, context: CallbackContext):
         user = update.message.from_user
-        await self._reply_maps_on_the_way(update)
-        self._schedule_map_request(f"maps_one_time_{user.id}", user.id)
-        logger.info(f' {user.first_name} requested maps')
-        self._db.log_activity(
-            activity_type="one-time-request",
-            user_id=user.id,
-            station=f"maps:{self._maps.key}",
-        )
+        await self._send_maps_when_ready(update, f"maps_one_time_{user.id}")
+        self._log_map_activity(user, "one-time-request")
 
     async def _subscribe_maps(self, update: Update, context: CallbackContext):
         user = update.message.from_user
@@ -526,14 +527,9 @@ class PlotBot:
         await update.message.reply_text(
             f"You sucessfully subscribed for the {self._maps.name} maps. "
             "You will get new videos twice a day.")
-        await self._reply_maps_on_the_way(update)
-        self._schedule_map_request(f"maps_subscription_{user.id}", user.id)
-        logger.info(f' {user.first_name} subscribed for maps')
-        self._db.log_activity(
-            activity_type="subscription",
-            user_id=user.id,
-            station=f"maps:{self._maps.key}",
-        )
+        await self._send_maps_when_ready(update,
+                                         f"maps_subscription_{user.id}")
+        self._log_map_activity(user, "subscription")
 
     async def _unsubscribe_maps(self, update: Update,
                                 context: CallbackContext):
@@ -545,14 +541,17 @@ class PlotBot:
         self._db.remove_map_subscription(self._maps.key, user.id)
         await update.message.reply_text(
             f"Unsubscribed from the {self._maps.name} maps.")
-        logger.info(f' {user.first_name} unsubscribed from maps')
+        self._log_map_activity(user, "unsubscription")
+
+    def _log_map_activity(self, user, activity_type):
+        logger.info(f' {user.first_name}: {activity_type} for maps')
         self._db.log_activity(
-            activity_type="unsubscription",
+            activity_type=activity_type,
             user_id=user.id,
             station=f"maps:{self._maps.key}",
         )
 
-    async def _reply_maps_on_the_way(self, update: Update):
+    async def _send_maps_when_ready(self, update: Update, job_name):
         if self._maps.latest_videos() is not None:
             text = "Your map videos are on the way..."
         else:
@@ -560,14 +559,11 @@ class PlotBot:
                     "You will get them as soon as they are ready.")
         await update.message.reply_text(text,
                                         reply_markup=ReplyKeyboardRemove())
-
-    def _schedule_map_request(self, job_name, user_id):
-        self.app.job_queue.run_repeating(self._process_map_request,
-                                         first=1,
-                                         interval=60,
-                                         last=MAPS_MAX_RESCHEDULE_TIME,
-                                         name=job_name,
-                                         data=user_id)
+        self._schedule_job(self._process_map_request,
+                           job_name,
+                           data=update.message.from_user.id,
+                           first=1,
+                           last=MAPS_MAX_RESCHEDULE_TIME)
 
     async def _process_map_request(self, context: CallbackContext):
         video_set = self._maps.latest_videos()
