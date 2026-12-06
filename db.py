@@ -46,6 +46,16 @@ class Database:
                         UNIQUE (station, user_id)
                     )
                 """)
+
+                # map video subscriptions table
+                cursor.execute(f"""
+                    CREATE TABLE IF NOT EXISTS map_subscriptions_{self._table_suffix} (
+                        id SERIAL PRIMARY KEY,
+                        map_set TEXT NOT NULL,
+                        user_id BIGINT NOT NULL,
+                        UNIQUE (map_set, user_id)
+                    )
+                """)
             connection.commit()
         finally:
             connection.close()
@@ -117,6 +127,34 @@ class Database:
                 f"{station}: {len(self.get_subscriptions_by_station(station))}"
             )
         return summary
+
+    def add_map_subscription(self, map_set, user_id):
+        sql = f"""
+            INSERT INTO map_subscriptions_{self._table_suffix} (map_set, user_id)
+            VALUES (%s, %s)
+            ON CONFLICT (map_set, user_id) DO NOTHING
+        """
+        self._execute_query_with_value(sql, (map_set, user_id))
+
+    def remove_map_subscription(self, map_set, user_id):
+        sql = f"""
+            DELETE FROM map_subscriptions_{self._table_suffix}
+            WHERE map_set = %s AND user_id = %s
+        """
+        self._execute_query_with_value(sql, (map_set, user_id))
+
+    def get_map_subscribers(self, map_set) -> list[int]:
+        sql = f"""
+            SELECT user_id
+            FROM map_subscriptions_{self._table_suffix}
+            WHERE map_set = %s
+        """
+        subscribers = self._select_with_values(sql, (map_set, ))
+        if subscribers:
+            return sorted(
+                [subscriber['user_id'] for subscriber in subscribers])
+        else:
+            return []
 
     def _select_with_values(self, sql, values):
         connection = self._get_db_connection()

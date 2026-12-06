@@ -37,12 +37,16 @@ def setup_and_teardown(db_instance):
         f"DELETE FROM activity_{db_instance._table_suffix}", ())
     db_instance._execute_query_with_value(
         f"DELETE FROM subscriptions_{db_instance._table_suffix}", ())
+    db_instance._execute_query_with_value(
+        f"DELETE FROM map_subscriptions_{db_instance._table_suffix}", ())
     yield
     # Clear the test tables after each test
     db_instance._execute_query_with_value(
         f"DELETE FROM activity_{db_instance._table_suffix}", ())
     db_instance._execute_query_with_value(
         f"DELETE FROM subscriptions_{db_instance._table_suffix}", ())
+    db_instance._execute_query_with_value(
+        f"DELETE FROM map_subscriptions_{db_instance._table_suffix}", ())
 
 
 def test_add_subscription(db_instance):
@@ -129,3 +133,27 @@ def test_get_unique_subscribers(db_instance):
     unique_subscribers = db_instance.count_unique_subscribers()
 
     assert unique_subscribers == 3
+
+
+def test_add_map_subscription(db_instance):
+    db_instance.add_map_subscription("central_europe", 12345)
+    db_instance.add_map_subscription("central_europe", 67890)
+    # adding twice does nothing
+    db_instance.add_map_subscription("central_europe", 12345)
+    assert db_instance.get_map_subscribers("central_europe") == [12345, 67890]
+    assert db_instance.get_map_subscribers("alps") == []
+
+
+def test_remove_map_subscription(db_instance):
+    db_instance.add_map_subscription("central_europe", 12345)
+    db_instance.add_map_subscription("central_europe", 67890)
+    db_instance.remove_map_subscription("central_europe", 12345)
+    assert db_instance.get_map_subscribers("central_europe") == [67890]
+
+
+def test_map_subscriptions_independent_of_stations(db_instance):
+    db_instance.add_subscription("station1", 12345)
+    db_instance.add_map_subscription("central_europe", 12345)
+    db_instance.remove_subscription("station1", 12345)
+    assert db_instance.get_map_subscribers("central_europe") == [12345]
+    assert db_instance.count_unique_subscribers() == 0

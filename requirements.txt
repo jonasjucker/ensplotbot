@@ -7,4 +7,5 @@ pytest
 pytest-cov
 pytest-xdist
 psycopg2-binary
-
+imageio-ffmpeg
+Pillow
