@@ -1,3 +1,4 @@
+import itertools
 import os
 
 import imageio_ffmpeg
@@ -19,19 +20,50 @@ def _target_size(size, width=None):
     return _even(w), _even(h)
 
 
-def frames_to_mp4(frames, output, fps=4, width=None):
-    """Encode a list of image files into an H.264 MP4.
+def grid(rows, panel_size, background='white'):
+    """Tile images into a grid, row by row.
 
-    All frames are scaled to the size of the first frame (optionally
-    downscaled to `width`). The video is written to a temporary file first
-    and moved into place once complete, so a half-written file is never
-    picked up. Returns (width, height) of the video.
+    `rows` is a list of rows, each a list of images (PIL images or paths).
+    Every image is scaled to `panel_size`; rows may be shorter than the
+    widest row, the rest stays `background`.
     """
-    if not frames:
-        raise ValueError('No frames to encode')
+    w, h = panel_size
+    columns = max(len(row) for row in rows)
+    canvas = Image.new('RGB', (columns * w, len(rows) * h), background)
+    for r, row in enumerate(rows):
+        for c, image in enumerate(row):
+            panel = Image.open(image) if isinstance(image, str) else image
+            panel = panel.convert('RGB')
+            if panel.size != (w, h):
+                panel = panel.resize((w, h), Image.LANCZOS)
+            canvas.paste(panel, (c * w, r * h))
+    return canvas
 
-    with Image.open(frames[0]) as first:
-        size = _target_size(first.size, width)
+
+def _open(frame):
+    if isinstance(frame, Image.Image):
+        return frame
+    with Image.open(frame) as img:
+        img.load()
+        return img
+
+
+def frames_to_mp4(frames, output, fps=4, width=None):
+    """Encode images into an H.264 MP4.
+
+    `frames` is an iterable of image paths or PIL images; a generator keeps
+    only one frame in memory at a time. All frames are scaled to the size of
+    the first frame (optionally downscaled to `width`). The video is written
+    to a temporary file first and moved into place once complete, so a
+    half-written file is never picked up. Returns (width, height) of the
+    video.
+    """
+    frames = iter(frames)
+    try:
+        first = _open(next(frames))
+    except StopIteration:
+        raise ValueError('No frames to encode')
+    size = _target_size(first.size, width)
 
     tmp = f'{output}.part.mp4'
     writer = imageio_ffmpeg.write_frames(
@@ -45,14 +77,15 @@ def frames_to_mp4(frames, output, fps=4, width=None):
         output_params=['-crf', '23', '-movflags', '+faststart'],
         ffmpeg_log_level='error',
     )
+    count = 0
     try:
         writer.send(None)
-        for frame in frames:
-            with Image.open(frame) as img:
-                img = img.convert('RGB')
-                if img.size != size:
-                    img = img.resize(size, Image.LANCZOS)
-                writer.send(img.tobytes())
+        for frame in itertools.chain([first], frames):
+            img = _open(frame).convert('RGB')
+            if img.size != size:
+                img = img.resize(size, Image.LANCZOS)
+            writer.send(img.tobytes())
+            count += 1
     except Exception:
         writer.close()
         if os.path.exists(tmp):
@@ -60,5 +93,5 @@ def frames_to_mp4(frames, output, fps=4, width=None):
         raise
     writer.close()
     os.replace(tmp, output)
-    logger.debug(f'Video with {len(frames)} frames written to {output}')
+    logger.debug(f'Video with {count} frames written to {output}')
     return size

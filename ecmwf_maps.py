@@ -6,11 +6,16 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+from PIL import Image, ImageDraw, ImageFont
+
 from constants import TIME_FORMAT
 from logger_config import logger
 from opencharts import (RateLimited, RateLimiter, get_json, download_png,
                         is_png, newest_run, previous_run)
-from video import frames_to_mp4
+from video import frames_to_mp4, grid
+
+# cell of the layout that shows region, lead time and run
+INFO_PANEL = 'info'
 
 
 @dataclass(frozen=True)
@@ -18,38 +23,37 @@ class MapProduct:
     key: str
     label: str
     product: str
-    first_step: int = 0
     params: dict = field(default_factory=dict)
+    # short text drawn on the map, e.g. the threshold of a probability
+    badge: str = None
 
 
 @dataclass(frozen=True)
 class MapVideo:
-    key: str
-    label: str
+    """One video with all products of a run side by side."""
+    base_time: datetime.datetime
     path: str
     width: int
     height: int
     duration: int
 
-
-@dataclass(frozen=True)
-class MapVideoSet:
-    base_time: datetime.datetime
-    videos: tuple
-
-    def caption(self, video, name):
-        return f'{video.label}\n{name} · run {self.base_time:%a %d %b %Y %H} UTC'
+    @property
+    def filename(self):
+        return os.path.basename(self.path)
 
 
 class EcmwfMaps:
-    """Turns Opencharts map products into one video per product.
+    """Turns Opencharts map products into one video per run.
+
+    Every frame of the video is a grid of all products at the same step,
+    arranged as in `layout`, so they play in sync.
 
     `refresh()` is blocking and meant to run in a background thread. It
     looks for the newest complete 00/12 UTC run and downloads its frames.
     Frames are stored on disk as they arrive, so a pass that fails half way
     only fetches the missing frames on the next pass, also across restarts
-    of the bot. Once all frames of a product are on disk the video is
-    encoded and the frames are deleted.
+    of the bot. Once all frames are on disk the video is encoded and the
+    frames are deleted.
 
     API requests go through a `RateLimiter`; on a 429 the pass stops at
     once and the limiter pauses all map requests for a while.
@@ -66,11 +70,15 @@ class EcmwfMaps:
         self.name = config['name']
         self._projection = config['projection']
         self._run_hours = sorted(config.get('run_hours', [0, 12]))
+        self._first_step = config.get('first_step', 0)
         self._step_interval = config['step_interval']
         self._last_step = config['last_step']
         self._fps = config.get('fps', 4)
-        self._video_width = config.get('video_width')
+        self._panel_width = config.get('panel_width', 640)
         self.products = [MapProduct(**p) for p in config['products']]
+        self.layout = self._check_layout(
+            config.get('layout',
+                       [[p.key for p in self.products] + [INFO_PANEL]]))
 
         self._data_dir = data_dir
         self._limiter = limiter if limiter is not None else RateLimiter()
@@ -85,11 +93,22 @@ class EcmwfMaps:
         self._state_lock = threading.Lock()
         self._ready = None
         self._broadcasted_base_time = None
-        self._file_ids = {}
+        self._file_id = None
+
+    def _check_layout(self, layout):
+        keys = [p.key for p in self.products]
+        cells = [cell for row in layout for cell in row]
+        unknown = set(cells) - set(keys) - {INFO_PANEL}
+        if unknown:
+            raise ValueError(f'Unknown products in layout: {sorted(unknown)}')
+        missing = set(keys) - set(cells)
+        if missing:
+            raise ValueError(f'Products missing in layout: {sorted(missing)}')
+        return layout
 
     # ---- state shared with the bot (thread safe) ----
 
-    def latest_videos(self):
+    def latest_video(self):
         with self._state_lock:
             return self._ready
 
@@ -103,13 +122,26 @@ class EcmwfMaps:
         with self._state_lock:
             self._broadcasted_base_time = base_time
 
-    def file_id(self, path):
+    def file_id(self, video):
         with self._state_lock:
-            return self._file_ids.get(path)
+            if self._ready is video:
+                return self._file_id
+            return None
 
-    def remember_file_id(self, path, file_id):
+    def remember_file_id(self, video, file_id):
         with self._state_lock:
-            self._file_ids[path] = file_id
+            if self._ready is video:
+                self._file_id = file_id
+
+    def caption(self, video):
+        labels = {p.key: p.label for p in self.products}
+        rows = [
+            ' | '.join(labels[cell] for cell in row if cell != INFO_PANEL)
+            for row in self.layout
+        ]
+        return '\n'.join(
+            [f'{self.name} · run {video.base_time:%a %d %b %Y %H} UTC'] +
+            [row for row in rows if row])
 
     @property
     def is_refreshing(self):
@@ -142,7 +174,7 @@ class EcmwfMaps:
             self._refresh_lock.release()
 
     def _refresh(self, should_stop):
-        ready = self.latest_videos()
+        ready = self.latest_video()
         base_time = self._latest_complete_run(
             known_complete=ready.base_time if ready else None)
         if base_time is None:
@@ -151,27 +183,21 @@ class EcmwfMaps:
         if ready and ready.base_time >= base_time:
             return
 
-        logger.info(f'{self.name}: building map videos for run '
+        logger.info(f'{self.name}: building map video for run '
                     f'{base_time:%Y-%m-%d %H} UTC')
-        videos = []
-        for product in self.products:
-            video = self._build_product(product, base_time, should_stop)
-            if video is None:
-                break
-            videos.append(video)
-
-        if len(videos) < len(self.products):
-            logger.info(f'{self.name}: map videos incomplete, '
+        video = self._build_video(base_time, should_stop)
+        if video is None:
+            logger.info(f'{self.name}: map video incomplete, '
                         'retrying missing frames later')
             return
 
         with self._state_lock:
             if self._ready is None and self._broadcasted_base_time is None:
-                # first set after start-up: don't resend to subscribers
+                # first video after start-up: don't resend to subscribers
                 self._broadcasted_base_time = base_time
-            self._ready = MapVideoSet(base_time, tuple(videos))
-            self._file_ids = {}
-        logger.info(f'{self.name}: map videos ready for run '
+            self._ready = video
+            self._file_id = None
+        logger.info(f'{self.name}: map video ready for run '
                     f'{base_time:%Y-%m-%d %H} UTC')
         self._cleanup(keep=base_time)
 
@@ -199,7 +225,7 @@ class EcmwfMaps:
             except RateLimited:
                 raise
             except ValueError:
-                logger.debug(f'{product.product} not complete for '
+                logger.debug(f'{product.key} not complete for '
                              f'{base_time:%Y-%m-%d %H} UTC')
                 self._incomplete_until[base_time] = (
                     time.monotonic() + self._incomplete_retry_delay)
@@ -207,10 +233,11 @@ class EcmwfMaps:
         self._complete_runs.add(base_time)
         return True
 
-    def steps(self, product):
+    @property
+    def steps(self):
+        """Steps of the video, the same for all products."""
         return list(
-            range(product.first_step, self._last_step + 1,
-                  self._step_interval))
+            range(self._first_step, self._last_step + 1, self._step_interval))
 
     def _run_dir(self, base_time):
         return os.path.join(self._data_dir, f'{base_time:%Y%m%d%H}')
@@ -219,61 +246,123 @@ class EcmwfMaps:
         return os.path.join(self._run_dir(base_time), product.key,
                             f'{step:03d}.png')
 
-    def _video_path(self, product, base_time):
-        return os.path.join(self._run_dir(base_time), f'{product.key}.mp4')
+    def _video_path(self, base_time):
+        return os.path.join(self._run_dir(base_time),
+                            f'{self.key}_{base_time:%Y%m%d%H}.mp4')
 
-    def _build_product(self, product, base_time, should_stop):
-        video_path = self._video_path(product, base_time)
+    def _build_video(self, base_time, should_stop):
+        video_path = self._video_path(base_time)
         meta_path = f'{video_path}.json'
         if os.path.exists(video_path) and os.path.exists(meta_path):
             with open(meta_path) as f:
-                return MapVideo(**json.load(f))
+                return MapVideo(base_time=base_time,
+                                path=video_path,
+                                **json.load(f))
 
-        steps = self.steps(product)
-        frames = [self._frame_path(product, base_time, s) for s in steps]
-        missing = [(s, p) for s, p in zip(steps, frames) if not is_png(p)]
+        if not self._download_frames(base_time, should_stop):
+            return None
 
-        if missing:
-            logger.info(f'{product.label}: fetching {len(missing)} of '
-                        f'{len(frames)} frames')
-            os.makedirs(os.path.dirname(frames[0]), exist_ok=True)
-            failures = 0
-            for step, path in missing:
-                if should_stop():
-                    logger.info(f'{self.name}: map pass interrupted')
-                    return None
-                try:
-                    self._download_frame(product, base_time, step, path)
-                except RateLimited:
-                    raise
-                except ValueError as e:
-                    logger.debug(f'{product.product} step {step}: {e}')
-                    failures += 1
-                    if failures >= self._max_failures:
-                        logger.info(f'{product.label}: too many failures, '
-                                    'stopping this pass')
-                        break
-
-            still_missing = sum(not is_png(p) for p in frames)
-            if still_missing:
-                logger.info(f'{product.label}: {still_missing} of '
-                            f'{len(frames)} frames still missing')
-                return None
-
-        width, height = frames_to_mp4(frames,
-                                      video_path,
-                                      fps=self._fps,
-                                      width=self._video_width)
-        video = MapVideo(key=product.key,
-                         label=product.label,
-                         path=video_path,
-                         width=width,
-                         height=height,
-                         duration=max(1, round(len(frames) / self._fps)))
+        frames = (self._grid_frame(base_time, step) for step in self.steps)
+        width, height = frames_to_mp4(frames, video_path, fps=self._fps)
+        meta = dict(width=width,
+                    height=height,
+                    duration=max(1, round(len(self.steps) / self._fps)))
         with open(meta_path, 'w') as f:
-            json.dump(video.__dict__, f)
-        shutil.rmtree(os.path.dirname(frames[0]), ignore_errors=True)
-        return video
+            json.dump(meta, f)
+        self._remove_frames(base_time)
+        return MapVideo(base_time=base_time, path=video_path, **meta)
+
+    def _download_frames(self, base_time, should_stop):
+        """Fetch missing frames, True once all of them are on disk."""
+        missing = [(product, step, self._frame_path(product, base_time, step))
+                   for step in self.steps for product in self.products]
+        missing = [m for m in missing if not is_png(m[2])]
+        if not missing:
+            return True
+
+        logger.info(f'{self.name}: fetching {len(missing)} of '
+                    f'{len(self.steps) * len(self.products)} frames')
+        failures = 0
+        for product, step, path in missing:
+            if should_stop():
+                logger.info(f'{self.name}: map pass interrupted')
+                return False
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                self._download_frame(product, base_time, step, path)
+            except RateLimited:
+                raise
+            except ValueError as e:
+                logger.debug(f'{product.key} step {step}: {e}')
+                failures += 1
+                if failures >= self._max_failures:
+                    logger.info(f'{self.name}: too many failures, '
+                                'stopping this pass')
+                    break
+
+        still_missing = sum(not is_png(path) for _, _, path in missing)
+        if still_missing:
+            logger.info(f'{self.name}: {still_missing} frames still missing')
+            return False
+        return True
+
+    def _grid_frame(self, base_time, step):
+        products = {p.key: p for p in self.products}
+        first = self._frame_path(self.products[0], base_time, step)
+        with Image.open(first) as img:
+            w, h = img.size
+        panel_size = (self._panel_width, round(h * self._panel_width / w))
+        rows = [[
+            self._info_panel(base_time, step, panel_size) if cell == INFO_PANEL
+            else self._panel(products[cell], base_time, step, panel_size)
+            for cell in row
+        ] for row in self.layout]
+        return grid(rows, panel_size)
+
+    def _panel(self, product, base_time, step, size):
+        path = self._frame_path(product, base_time, step)
+        if not product.badge:
+            return path
+        with Image.open(path) as img:
+            panel = img.convert('RGB').resize(size, Image.LANCZOS)
+        draw_badge(panel, product.badge)
+        return panel
+
+    def _info_panel(self, base_time, step, size):
+        w, h = size
+        panel = Image.new('RGB', size, 'white')
+        draw = ImageDraw.Draw(panel)
+        valid_time = base_time + datetime.timedelta(hours=step)
+        lines = [
+            (self.name, 0.07, 'black'),
+            (f'+{step}h', 0.18, 'black'),
+            (f'{valid_time:%a %d %b %Y %H} UTC', 0.06, 'black'),
+            (f'run {base_time:%a %d %b %Y %H} UTC', 0.045, 'dimgray'),
+        ]
+        fonts = [ImageFont.load_default(size=round(h * s)) for _, s, _ in lines]
+        gap = round(h * 0.04)
+        heights = [
+            draw.textbbox((0, 0), text, font=font)[3]
+            for (text, _, _), font in zip(lines, fonts)
+        ]
+        y = (h - sum(heights) - gap * (len(lines) - 1)) / 2
+        for (text, _, color), font, line_h in zip(lines, fonts, heights):
+            draw.text((w / 2, y), text, fill=color, font=font, anchor='mt')
+            y += line_h + gap
+        return panel
+
+    def _remove_frames(self, base_time):
+        # everything in the run folder except the video
+        run_dir = self._run_dir(base_time)
+        video_path = self._video_path(base_time)
+        for entry in os.listdir(run_dir):
+            path = os.path.join(run_dir, entry)
+            if path in (video_path, f'{video_path}.json'):
+                continue
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                os.remove(path)
 
     def _download_frame(self, product, base_time, step, path):
         last_error = None
@@ -302,7 +391,7 @@ class EcmwfMaps:
         try:
             return data['data']['link']['href']
         except (KeyError, TypeError):
-            raise ValueError(f'No link for {product.product} step {step}')
+            raise ValueError(f'No link for {product.key} step {step}')
 
     def _get_json(self, link, params):
         self._limiter.wait()
@@ -316,6 +405,27 @@ class EcmwfMaps:
             if entry != keep_dir:
                 shutil.rmtree(os.path.join(self._data_dir, entry),
                               ignore_errors=True)
+
+
+def draw_badge(panel, text):
+    """Draw `text` in a box at the top left of the map area.
+
+    The maps of the Opencharts API start below their title, at about 16 %
+    of the image height.
+    """
+    w, h = panel.size
+    draw = ImageDraw.Draw(panel)
+    font = ImageFont.load_default(size=max(8, round(h * 0.05)))
+    pad = max(2, round(h * 0.01))
+    x, y = round(w * 0.015) + pad, round(h * 0.175) + pad
+    left, top, right, bottom = draw.textbbox((x, y), text, font=font)
+    draw.rounded_rectangle(
+        (left - pad, top - pad, right + pad, bottom + pad),
+        radius=pad,
+        fill='white',
+        outline='black',
+        width=max(1, round(h * 0.004)))
+    draw.text((x, y), text, fill='black', font=font)
 
 
 def load_map_sets(config, data_dir='maps', limiter=None):

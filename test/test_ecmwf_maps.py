@@ -3,6 +3,7 @@ import io
 import os
 import sys
 
+import imageio_ffmpeg
 import pytest
 from PIL import Image
 
@@ -14,27 +15,20 @@ from ecmwf_maps import EcmwfMaps, load_map_sets
 from opencharts import RateLimiter
 
 CONFIG = {
-    'key':
-    'central_europe',
-    'name':
-    'Central Europe',
-    'projection':
-    'opencharts_central_europe',
+    'key': 'central_europe',
+    'name': 'Central Europe',
+    'projection': 'opencharts_central_europe',
     'run_hours': [0, 12],
-    'step_interval':
-    6,
-    'last_step':
-    24,
-    'fps':
-    4,
-    'video_width':
-    40,
+    'first_step': 6,
+    'step_interval': 6,
+    'last_step': 24,
+    'fps': 4,
+    'panel_width': 20,
     'products': [
         {
             'key': 't500',
             'label': '500 hPa temperature',
             'product': 'medium-t-z',
-            'first_step': 0,
             'params': {
                 'level': 500
             }
@@ -43,9 +37,18 @@ CONFIG = {
             'key': 'snowfall',
             'label': 'Snowfall',
             'product': 'medium-snowfall',
-            'first_step': 6
+        },
+        {
+            'key': 'tp_5mm',
+            'label': 'P(>5 mm)',
+            'product': 'medium-ens-tp',
+            'params': {
+                'threshold': '0.005'
+            },
+            'badge': '> 5 mm',
         },
     ],
+    'layout': [['t500', 'info'], ['snowfall', 'tp_5mm']],
 }
 
 RUN_00 = datetime.datetime(2026, 12, 6, 0)
@@ -142,10 +145,23 @@ def maps(tmp_path):
                      frame_attempts=1)
 
 
-def test_steps(maps):
-    t500, snowfall = maps.products
-    assert maps.steps(t500) == [0, 6, 12, 18, 24]
-    assert maps.steps(snowfall) == [6, 12, 18, 24]
+def test_steps_are_shared_by_all_products(maps):
+    assert maps.steps == [6, 12, 18, 24]
+
+
+def test_default_layout_is_one_row(tmp_path):
+    config = {k: v for k, v in CONFIG.items() if k != 'layout'}
+    maps = EcmwfMaps(config, data_dir=str(tmp_path))
+    assert maps.layout == [['t500', 'snowfall', 'tp_5mm', 'info']]
+
+
+@pytest.mark.parametrize('layout', [
+    [['t500', 'snowfall']],
+    [['t500', 'snowfall', 'tp_5mm', 'unknown']],
+])
+def test_invalid_layout(tmp_path, layout):
+    with pytest.raises(ValueError):
+        EcmwfMaps({**CONFIG, 'layout': layout}, data_dir=str(tmp_path))
 
 
 def test_newest_run_rounds_06_to_00(maps, api):
@@ -174,30 +190,83 @@ def test_latest_complete_run_none(maps, api):
     assert maps._latest_complete_run() is None
 
 
-def test_refresh_builds_all_videos(maps, api):
+def test_refresh_builds_one_grid_video(maps, api):
     maps.refresh()
-    video_set = maps.latest_videos()
-    assert video_set is not None
-    assert video_set.base_time == RUN_00
-    assert [v.key for v in video_set.videos] == ['t500', 'snowfall']
-    for video in video_set.videos:
-        assert os.path.getsize(video.path) > 0
-        assert (video.width, video.height) == (40, 30)
-        # frames are removed once the video is encoded
-        assert not os.path.exists(
-            os.path.join(os.path.dirname(video.path), video.key))
+    video = maps.latest_video()
+    assert video is not None
+    assert video.base_time == RUN_00
+    assert video.filename == 'central_europe_2026120600.mp4'
+    assert os.path.getsize(video.path) > 0
+    # 2x2 panels of 20x15 (frames of 41x31 scaled to a width of 20)
+    assert (video.width, video.height) == (40, 30)
+    n_frames, _ = imageio_ffmpeg.count_frames_and_secs(video.path)
+    assert n_frames == len(maps.steps)
+    # frames are removed once the video is encoded
+    assert sorted(os.listdir(os.path.dirname(video.path))) == [
+        video.filename, f'{video.filename}.json'
+    ]
+
+
+def test_all_products_are_fetched_for_each_step(maps, api):
+    maps.refresh()
+    fetched = {(url.rstrip('/').split('/')[-1], params.get('threshold'),
+                params['step'])
+               for url, params in api.calls if '/products/' in url}
+    expected = {(p, t, s)
+                for p, t in [('medium-t-z', None), ('medium-snowfall', None),
+                             ('medium-ens-tp', '0.005')]
+                for s in maps.steps}
+    assert fetched == expected
+
+
+def test_grid_frame(maps):
+    run_dir = maps._run_dir(RUN_00)
+    for product in maps.products:
+        os.makedirs(os.path.join(run_dir, product.key), exist_ok=True)
+        color = {'t500': 'red', 'snowfall': 'blue', 'tp_5mm': 'green'}
+        Image.new('RGB', (40, 30),
+                  color[product.key]).save(maps._frame_path(product, RUN_00, 6))
+    frame = maps._grid_frame(RUN_00, 6)
+    assert frame.size == (40, 30)
+    assert frame.getpixel((5, 5)) == (255, 0, 0)  # t500 top left
+    assert frame.getpixel((5, 20))[2] > 200  # snowfall bottom left
+    assert frame.getpixel((25, 20))[1] > 100  # tp_5mm bottom right
+
+
+def test_badge_is_drawn_on_its_product_only(tmp_path):
+    maps = EcmwfMaps({**CONFIG, 'panel_width': 100}, data_dir=str(tmp_path))
+    run_dir = maps._run_dir(RUN_00)
+    for product in maps.products:
+        os.makedirs(os.path.join(run_dir, product.key), exist_ok=True)
+        Image.new('RGB', (200, 180),
+                  'blue').save(maps._frame_path(product, RUN_00, 6))
+    frame = maps._grid_frame(RUN_00, 6)
+    w, h = 100, 90  # panels of 2x2 with panel_width 100
+    assert frame.size == (2 * w, 2 * h)
+    snowfall = frame.crop((0, h, w, 2 * h))
+    tp_5mm = frame.crop((w, h, 2 * w, 2 * h))
+    assert snowfall.getcolors() == [(w * h, (0, 0, 255))]
+    # white box and black text of the badge
+    assert (255, 255, 255) in [c for _, c in tp_5mm.getcolors(w * h)]
+
+
+def test_info_panel_shows_lead_time(maps):
+    panel = maps._info_panel(RUN_00, 48, (320, 288))
+    assert panel.size == (320, 288)
+    # some text is drawn on the white panel
+    assert panel.getextrema() != ((255, 255), (255, 255), (255, 255))
 
 
 def test_first_set_after_startup_is_not_broadcast(maps, api):
     maps.refresh()
-    assert maps.latest_videos() is not None
+    assert maps.latest_video() is not None
     assert maps.pending_broadcast() is None
 
 
 def test_new_run_is_broadcast_once(maps, api):
     api.complete_runs = {RUN_12_PREV}
     maps.refresh()
-    assert maps.latest_videos().base_time == RUN_12_PREV
+    assert maps.latest_video().base_time == RUN_12_PREV
 
     api.complete_runs = {RUN_00, RUN_12_PREV}
     maps.refresh()
@@ -211,7 +280,7 @@ def test_new_run_is_broadcast_once(maps, api):
 def test_old_run_is_removed_after_new_run(maps, api):
     api.complete_runs = {RUN_12_PREV}
     maps.refresh()
-    old_dir = os.path.dirname(maps.latest_videos().videos[0].path)
+    old_dir = os.path.dirname(maps.latest_video().path)
     api.complete_runs = {RUN_00, RUN_12_PREV}
     maps.refresh()
     assert not os.path.exists(old_dir)
@@ -220,18 +289,16 @@ def test_old_run_is_removed_after_new_run(maps, api):
 def test_only_missing_frames_are_fetched_again(maps, api):
     api.fail_steps = {('medium-t-z', 12)}
     maps.refresh()
-    assert maps.latest_videos() is None
+    assert maps.latest_video() is None
 
     api.calls.clear()
     api.fail_steps = set()
     maps.refresh()
-    assert maps.latest_videos() is not None
+    assert maps.latest_video() is not None
 
-    t500_steps = [
-        step for url, step in api.frame_requests() if 'medium-t-z' in url
-    ]
     # only the missing frame: the run is already known to be complete
-    assert t500_steps == [12]
+    assert [(url.split('/')[-2], step)
+            for url, step in api.frame_requests()] == [('medium-t-z', 12)]
 
 
 def test_incomplete_product_keeps_previous_set(maps, api):
@@ -240,13 +307,13 @@ def test_incomplete_product_keeps_previous_set(maps, api):
     api.complete_runs = {RUN_00, RUN_12_PREV}
     api.fail_steps = {('medium-snowfall', 18)}
     maps.refresh()
-    assert maps.latest_videos().base_time == RUN_12_PREV
+    assert maps.latest_video().base_time == RUN_12_PREV
 
 
 def test_rate_limit_pauses_requests(maps, api):
     api.rate_limited = True
     maps.refresh()
-    assert maps.latest_videos() is None
+    assert maps.latest_video() is None
 
     calls = len(api.calls)
     api.rate_limited = False
@@ -255,22 +322,26 @@ def test_rate_limit_pauses_requests(maps, api):
 
     maps._limiter.resume()
     maps.refresh()
-    assert maps.latest_videos() is not None
+    assert maps.latest_video() is not None
 
 
 def test_rate_limit_during_download_stops_pass(maps, api, monkeypatch):
     original = api.get
 
+    answers = []
+
     def limited_after_some_calls(url, params=None, timeout=None):
         if len(api.calls) >= 5:
             api.rate_limited = True
-        return original(url, params, timeout)
+        response = original(url, params, timeout)
+        answers.append(response.status_code)
+        return response
 
     monkeypatch.setattr('opencharts.requests.get', limited_after_some_calls)
     maps.refresh()
-    assert maps.latest_videos() is None
-    # nothing is requested after the 429
-    assert len(api.calls) == 6
+    assert maps.latest_video() is None
+    # nothing is requested after the first 429
+    assert answers.count(429) == 1 and answers[-1] == 429
 
 
 def test_no_refresh_when_newest_run_is_ready(maps, api):
@@ -288,7 +359,7 @@ def test_existing_video_is_reused_after_restart(maps, api, tmp_path):
                           limiter=RateLimiter(min_interval=0))
     api.calls.clear()
     restarted.refresh()
-    assert restarted.latest_videos() is not None
+    assert restarted.latest_video() is not None
     # only completeness checks (+24h), no frame is downloaded again
     assert {step for _, step in api.frame_requests()} == {24}
 
@@ -296,20 +367,24 @@ def test_existing_video_is_reused_after_restart(maps, api, tmp_path):
 def test_file_id_cache_reset_with_new_run(maps, api):
     api.complete_runs = {RUN_12_PREV}
     maps.refresh()
-    path = maps.latest_videos().videos[0].path
-    maps.remember_file_id(path, 'abc')
-    assert maps.file_id(path) == 'abc'
+    old = maps.latest_video()
+    maps.remember_file_id(old, 'abc')
+    assert maps.file_id(old) == 'abc'
     api.complete_runs = {RUN_00, RUN_12_PREV}
     maps.refresh()
-    assert maps.file_id(path) is None
+    new = maps.latest_video()
+    assert maps.file_id(new) is None
+    # an old video never gets the file id of the new one
+    maps.remember_file_id(old, 'old')
+    assert maps.file_id(new) is None
 
 
 def test_caption(maps, api):
     maps.refresh()
-    video_set = maps.latest_videos()
-    assert video_set.caption(
-        video_set.videos[0], maps.name
-    ) == '500 hPa temperature\nCentral Europe · run Sun 06 Dec 2026 00 UTC'
+    assert maps.caption(maps.latest_video()) == (
+        'Central Europe · run Sun 06 Dec 2026 00 UTC\n'
+        '500 hPa temperature\n'
+        'Snowfall | P(>5 mm)')
 
 
 def test_load_map_sets(tmp_path):

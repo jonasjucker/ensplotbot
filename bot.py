@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 from telegram import (ReplyKeyboardMarkup, Update, ReplyKeyboardRemove,
-                      InputMediaVideo, BotCommand)
+                      BotCommand)
 from telegram.ext import (CommandHandler, MessageHandler, Application, filters,
                           ConversationHandler, CallbackContext, ContextTypes,
                           TypeHandler)
@@ -161,10 +161,10 @@ class PlotBot:
         ]
         if self._map_sets:
             commands += [
-                ('maps', 'Get forecast map videos for a region'),
+                ('maps', 'Get a forecast map video for a region'),
                 ('subscribe_maps',
-                 'Get forecast map videos for a region twice a day'),
-                ('unsubscribe_maps', 'Stop the map videos for a region'),
+                 'Get a forecast map video for a region twice a day'),
+                ('unsubscribe_maps', 'Stop the map video for a region'),
             ]
         commands += [
             ('help', 'Show what I can do'),
@@ -227,7 +227,7 @@ class PlotBot:
     def _latest(self, kind, name):
         if kind == PLOTS:
             return self._ecmwf.latest_plots(name)
-        return self._map_sets[name].latest_videos()
+        return self._map_sets[name].latest_video()
 
     async def _add_request(self, user_id, kind, name):
         timeout = PLOTS_REQUEST_TIMEOUT if kind == PLOTS else MAPS_REQUEST_TIMEOUT
@@ -265,7 +265,7 @@ class PlotBot:
         if kind == PLOTS:
             await self._send_plots_to_user(item, name, user_id)
         else:
-            await self._send_map_videos(self._map_sets[name], item, user_id)
+            await self._send_map_video(self._map_sets[name], item, user_id)
 
     async def _send_text(self, user_id, text):
         try:
@@ -286,15 +286,14 @@ class PlotBot:
 
     async def _broadcast_maps(self):
         for maps in self._map_sets.values():
-            video_set = maps.pending_broadcast()
-            if video_set is None:
+            video = maps.pending_broadcast()
+            if video is None:
                 continue
             # mark first, so a slow broadcast is not started a second time
-            maps.mark_broadcasted(video_set.base_time)
+            maps.mark_broadcasted(video.base_time)
             for user_id in self._db.get_map_subscribers(maps.key):
-                await self._send_map_videos(maps, video_set, user_id)
-            logger.info(f'Broadcasted {maps.name} maps of '
-                        f'{video_set.base_time}')
+                await self._send_map_video(maps, video, user_id)
+            logger.info(f'Broadcasted {maps.name} maps of {video.base_time}')
 
     async def _send_plots_to_user(self, plot_set, station_name, user_id):
         logger.debug(f'Send plots of {station_name} to user: {user_id}')
@@ -306,30 +305,24 @@ class PlotBot:
         except Exception as e:
             logger.error(f'Error sending plots to user {user_id}: {e}')
 
-    async def _send_map_videos(self, maps, video_set, user_id):
-        logger.debug(f'Send {maps.name} maps of {video_set.base_time} '
+    async def _send_map_video(self, maps, video, user_id):
+        logger.debug(f'Send {maps.name} maps of {video.base_time} '
                      f'to user: {user_id}')
-        media = []
-        for video in video_set.videos:
-            file_id = maps.file_id(video.path)
-            media.append(
-                InputMediaVideo(
-                    media=file_id
-                    if file_id else Path(video.path).read_bytes(),
-                    filename=None if file_id else Path(video.path).name,
-                    caption=video_set.caption(video, maps.name),
-                    width=video.width,
-                    height=video.height,
-                    duration=video.duration,
-                    supports_streaming=True,
-                ))
+        file_id = maps.file_id(video)
         try:
-            messages = await self.app.bot.send_media_group(chat_id=user_id,
-                                                           media=media)
-            # reuse the uploaded files for the next users
-            for video, message in zip(video_set.videos, messages):
-                if message.video:
-                    maps.remember_file_id(video.path, message.video.file_id)
+            message = await self.app.bot.send_video(
+                chat_id=user_id,
+                video=file_id or Path(video.path).read_bytes(),
+                filename=None if file_id else video.filename,
+                caption=maps.caption(video),
+                width=video.width,
+                height=video.height,
+                duration=video.duration,
+                supports_streaming=True,
+            )
+            # reuse the uploaded file for the next users
+            if message and message.video:
+                maps.remember_file_id(video, message.video.file_id)
         except Exception as e:
             logger.error(f'Error sending maps to user {user_id}: {e}')
 
@@ -415,8 +408,8 @@ class PlotBot:
         ]
         if self._map_sets:
             text += [
-                f"- /maps gets map videos for {' or '.join(self._map_sets)} "
-                "(850 hPa temperature, snowfall, precipitation).",
+                f"- /maps gets a map video for {self._map_region_list()} "
+                "(850 hPa temperature, precipitation and its probability).",
                 "- /subscribe\\_maps and /unsubscribe\\_maps start and stop "
                 "them twice a day.",
             ]
@@ -431,6 +424,12 @@ class PlotBot:
             "*Have fun!*",
         ]
         return "\n".join(text)
+
+    def _map_region_list(self):
+        names = list(self._map_sets)
+        if len(names) < 2:
+            return ''.join(names)
+        return f"{', '.join(names[:-1])} or {names[-1]}"
 
     async def _help(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if update.message is None:
@@ -607,7 +606,7 @@ class PlotBot:
         self._db.add_map_subscription(maps.key, user.id)
         await update.message.reply_text(
             f"You sucessfully subscribed for the {maps.name} maps. "
-            "You will get new videos twice a day.")
+            "You will get a new video twice a day.")
         await self._reply_on_the_way(update, MAPS, maps.name)
         self._log_activity(user, "subscription", f"maps:{maps.key}")
         await self._add_request(user.id, MAPS, maps.name)
