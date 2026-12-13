@@ -10,7 +10,7 @@ I am a Telegram bot that provides ECMWF meteograms for various locations in Swit
 - Request one-time ECMWF meteograms for specific locations.
 - View available locations
 - Unsubscribe from daily forecasts
-- Forecast map videos for Central Europe and Europe (850 hPa temperature, snowfall, precipitation), on request with `/maps` or twice a day with `/subscribe_maps`
+- Forecast map videos for Central Europe, Europe and Eastern Asia (850 hPa temperature, precipitation, 300 hPa wind and the probability of more than 5 mm), on request with `/maps` or twice a day with `/subscribe_maps`
 
 ## Downloads
 
@@ -20,9 +20,9 @@ Every plot is stored on disk as soon as it is downloaded (meteograms in `plots/`
 
 ## Map videos
 
-For every 00 and 12 UTC run the bot downloads the map products listed in [maps.yaml](maps.yaml) from the [Opencharts API](https://charts.ecmwf.int/opencharts-api/v1/swagger-ui/?package=opencharts), one frame every 6 hours up to +240h, and turns each product into an MP4. The videos are sent to subscribers as soon as the last step of every product is available.
+For every 00 and 12 UTC run the bot downloads the map products listed in [maps.yaml](maps.yaml) from the [Opencharts API](https://charts.ecmwf.int/opencharts-api/v1/swagger-ui/?package=opencharts), one frame every 6 hours from +6h up to +240h. Each frame of the video shows all products at the same step in a 2x2 grid (`layout` in maps.yaml), so they play in sync. The maps are cropped to map and legend, and a header shows lead time, valid time and run. The video is sent to subscribers as soon as the last step of every product is available.
 
-Each region in [maps.yaml](maps.yaml) gets one video per product, and users subscribe per region. To add a region, add an entry to `regions` with one of the API's `projection` values; to add a product, add an entry to `products`. Its name and parameters are listed in the API's [schema](https://charts.ecmwf.int/opencharts-api/v1/swagger-ui/?package=opencharts&product=medium-mslp-wind850) for each product.
+Each region in [maps.yaml](maps.yaml) gets one video, and users subscribe per region. To add a region, add an entry to `regions` with one of the API's `projection` values; to add a product, add an entry to `products` and its key to `layout`. Its name and parameters are listed in the API's [schema](https://charts.ecmwf.int/opencharts-api/v1/swagger-ui/?package=opencharts&product=medium-mslp-wind850) for each product.
 
 ## Running the Bot
 

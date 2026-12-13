@@ -15,7 +15,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from bot import PlotBot, PLOTS, MAPS
 from constants import MAP_ONE_TIME, MAP_SUBSCRIBE, MAP_UNSUBSCRIBE
-from ecmwf_maps import EcmwfMaps, MapVideo, MapVideoSet
+from ecmwf_maps import EcmwfMaps, MapVideo
 from location import PlotSet
 
 STATIONS = yaml.safe_load("""
@@ -50,10 +50,9 @@ MAP_CONFIG = {
         'label': '850 hPa temperature',
         'product': 'medium-t-z',
     }, {
-        'key': 'snowfall',
-        'label': 'Snowfall',
-        'product': 'medium-snowfall',
-        'first_step': 6,
+        'key': 'tp_5mm',
+        'label': 'P(>5 mm)',
+        'product': 'medium-ens-tp',
     }],
 }
 
@@ -117,13 +116,9 @@ def make_maps(tmp_path, key, name, ready=True):
         },
         data_dir=str(tmp_path / key))
     if ready:
-        videos = []
-        for product in ['t850', 'snowfall']:
-            path = tmp_path / f'{key}_{product}.mp4'
-            path.write_bytes(b'fake video')
-            videos.append(MapVideo(product, product, str(path), 1200, 1080,
-                                   16))
-        maps._ready = MapVideoSet(RUN, tuple(videos))
+        path = tmp_path / f'{key}.mp4'
+        path.write_bytes(b'fake video')
+        maps._ready = MapVideo(RUN, str(path), 1920, 1152, 16)
     return maps
 
 
@@ -169,10 +164,10 @@ def telegram():
     sent = MagicMock()
     sent.send_message = AsyncMock()
     sent.send_photo = AsyncMock()
-    sent.send_media_group = AsyncMock(return_value=[])
+    sent.send_video = AsyncMock(return_value=None)
     with patch.object(ExtBot, 'send_message', sent.send_message), \
             patch.object(ExtBot, 'send_photo', sent.send_photo), \
-            patch.object(ExtBot, 'send_media_group', sent.send_media_group), \
+            patch.object(ExtBot, 'send_video', sent.send_video), \
             patch.object(ExtBot, 'get_me', AsyncMock(return_value=ME)):
         yield sent
 
@@ -259,6 +254,14 @@ def test_help_with_maps(map_bot):
     assert '/subscribe\\_maps' in text
     # short: about as long as before the map videos
     assert len(text.splitlines()) <= 20
+
+
+def test_help_lists_map_regions(map_bot, tmp_path):
+    assert 'for Central Europe or Europe ' in map_bot._help_text()
+    map_bot._map_sets['Eastern Asia'] = make_maps(tmp_path, 'eastern_asia',
+                                                  'Eastern Asia')
+    assert ('for Central Europe, Europe or Eastern Asia '
+            in map_bot._help_text())
 
 
 def test_menu_commands_without_maps(bot):
@@ -458,9 +461,10 @@ def test_choose_map_region_for_one_time_request(map_bot, telegram):
 
 def test_maps_one_time_request(map_bot, telegram):
     Chat(map_bot).send('/maps', 'Europe')
-    media = telegram.send_media_group.call_args.kwargs['media']
-    assert media[0].media.input_file_content == b'fake video'
-    assert 'Europe · run' in media[0].caption
+    kwargs = telegram.send_video.call_args.kwargs
+    assert kwargs['video'] == b'fake video'
+    assert kwargs['filename'] == 'europe.mp4'
+    assert kwargs['caption'].startswith('Europe · run')
 
 
 def test_subscribe_maps_hides_subscribed(map_bot, db, telegram):
@@ -473,7 +477,7 @@ def test_subscribe_maps_hides_subscribed(map_bot, db, telegram):
 def test_subscribe_maps(map_bot, db, telegram):
     Chat(map_bot).send('/subscribe_maps', 'Europe')
     db.add_map_subscription.assert_called_once_with('europe', 42)
-    assert telegram.send_media_group.call_count == 1
+    assert telegram.send_video.call_count == 1
 
 
 def test_subscribe_maps_all_subscribed(map_bot, db, telegram):
@@ -498,27 +502,27 @@ def test_maps_request_waits_when_not_ready(map_bot, tmp_path, telegram):
     assert (42, MAPS, 'Europe') in map_bot._pending
 
 
-def test_map_videos_uploaded_once_then_file_id(map_bot, map_sets, telegram):
+def test_map_video_uploaded_once_then_file_id(map_bot, map_sets, telegram):
     message = MagicMock()
     message.video.file_id = 'id'
-    telegram.send_media_group.return_value = [message, message]
+    telegram.send_video.return_value = message
     maps = map_sets[1]
-    asyncio.run(map_bot._send_map_videos(maps, maps.latest_videos(), 1))
-    asyncio.run(map_bot._send_map_videos(maps, maps.latest_videos(), 2))
-    second = telegram.send_media_group.call_args.kwargs['media']
-    assert [m.media for m in second] == ['id', 'id']
+    asyncio.run(map_bot._send_map_video(maps, maps.latest_video(), 1))
+    asyncio.run(map_bot._send_map_video(maps, maps.latest_video(), 2))
+    first, second = telegram.send_video.call_args_list
+    assert first.kwargs['video'] == b'fake video'
+    assert (second.kwargs['video'], second.kwargs['filename']) == ('id', None)
 
 
 def test_broadcast_maps_to_each_region_once(map_bot, db, telegram):
     db.map_subscriptions = {'central_europe': [1, 2], 'europe': [2]}
     asyncio.run(map_bot._deliver())
     asyncio.run(map_bot._deliver())
-    assert [
-        c.kwargs['chat_id'] for c in telegram.send_media_group.call_args_list
-    ] == [1, 2, 2]
+    assert [c.kwargs['chat_id']
+            for c in telegram.send_video.call_args_list] == [1, 2, 2]
 
 
 def test_send_map_videos_error_is_logged(map_bot, map_sets, telegram):
-    telegram.send_media_group.side_effect = Exception('blocked by user')
+    telegram.send_video.side_effect = Exception('blocked by user')
     maps = map_sets[0]
-    asyncio.run(map_bot._send_map_videos(maps, maps.latest_videos(), 1))
+    asyncio.run(map_bot._send_map_video(maps, maps.latest_video(), 1))
