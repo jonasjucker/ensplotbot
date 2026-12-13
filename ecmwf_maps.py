@@ -319,7 +319,8 @@ class EcmwfMaps:
 
     def _panel(self, product, base_time, step):
         with Image.open(self._frame_path(product, base_time, step)) as img:
-            panel = crop_to_map(img.convert('RGB'))
+            # crop the palette image first, only the crop is converted to RGB
+            panel = crop_to_map(img).convert('RGB')
         w = self._panel_width
         panel = panel.resize((w, round(panel.height * w / panel.width)),
                              Image.LANCZOS)

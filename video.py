@@ -81,7 +81,14 @@ def frames_to_mp4(frames, output, fps=4, width=None):
         pix_fmt_in='rgb24',
         pix_fmt_out='yuv420p',
         macro_block_size=1,
-        output_params=['-crf', '23', '-movflags', '+faststart'],
+        # x264 by default runs many threads and looks 40 frames ahead, each
+        # holding its own copies of the frames: for a 2000x2000 video that
+        # are more than 700 MB. One thread and a short lookahead keep it
+        # around 250 MB, the video is only slightly larger.
+        output_params=[
+            '-crf', '23', '-threads', '1', '-rc-lookahead', '5', '-movflags',
+            '+faststart'
+        ],
         ffmpeg_log_level='error',
     )
     count = 0
