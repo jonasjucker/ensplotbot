@@ -20,23 +20,30 @@ def _target_size(size, width=None):
     return _even(w), _even(h)
 
 
-def grid(rows, panel_size, background='white'):
+def grid(rows, cell_size, background='white', row_gap=0):
     """Tile images into a grid, row by row.
 
     `rows` is a list of rows, each a list of images (PIL images or paths).
-    Every image is scaled to `panel_size`; rows may be shorter than the
-    widest row, the rest stays `background`.
+    Every image is scaled to fit its cell of `cell_size`, keeping its
+    aspect ratio, and placed at the top of the cell. Rows are `row_gap`
+    pixels apart. Rows may be shorter than the widest row, the rest stays
+    `background`.
     """
-    w, h = panel_size
+    w, h = cell_size
     columns = max(len(row) for row in rows)
-    canvas = Image.new('RGB', (columns * w, len(rows) * h), background)
+    canvas = Image.new('RGB',
+                       (columns * w, len(rows) * (h + row_gap) - row_gap),
+                       background)
     for r, row in enumerate(rows):
         for c, image in enumerate(row):
             panel = Image.open(image) if isinstance(image, str) else image
             panel = panel.convert('RGB')
-            if panel.size != (w, h):
-                panel = panel.resize((w, h), Image.LANCZOS)
-            canvas.paste(panel, (c * w, r * h))
+            scale = min(w / panel.width, h / panel.height)
+            size = (round(panel.width * scale), round(panel.height * scale))
+            if panel.size != size:
+                panel = panel.resize(size, Image.LANCZOS)
+            canvas.paste(panel,
+                         (c * w + (w - size[0]) // 2, r * (h + row_gap)))
     return canvas
 
 

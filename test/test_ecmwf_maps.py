@@ -11,7 +11,7 @@ from PIL import Image
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from constants import TIME_FORMAT
-from ecmwf_maps import EcmwfMaps, load_map_sets
+from ecmwf_maps import EcmwfMaps, crop_to_map, load_map_sets
 from opencharts import RateLimiter
 
 CONFIG = {
@@ -48,7 +48,7 @@ CONFIG = {
             'badge': '> 5 mm',
         },
     ],
-    'layout': [['t500', 'info'], ['snowfall', 'tp_5mm']],
+    'layout': [['t500', 'snowfall'], ['tp_5mm']],
 }
 
 RUN_00 = datetime.datetime(2026, 12, 6, 0)
@@ -152,7 +152,7 @@ def test_steps_are_shared_by_all_products(maps):
 def test_default_layout_is_one_row(tmp_path):
     config = {k: v for k, v in CONFIG.items() if k != 'layout'}
     maps = EcmwfMaps(config, data_dir=str(tmp_path))
-    assert maps.layout == [['t500', 'snowfall', 'tp_5mm', 'info']]
+    assert maps.layout == [['t500', 'snowfall', 'tp_5mm']]
 
 
 @pytest.mark.parametrize('layout', [
@@ -198,7 +198,8 @@ def test_refresh_builds_one_grid_video(maps, api):
     assert video.filename == 'central_europe_2026120600.mp4'
     assert os.path.getsize(video.path) > 0
     # 2x2 panels of 20x15 (frames of 41x31 scaled to a width of 20)
-    assert (video.width, video.height) == (40, 30)
+    # below a header
+    assert video.width == 40 and video.height > 30
     n_frames, _ = imageio_ffmpeg.count_frames_and_secs(video.path)
     assert n_frames == len(maps.steps)
     # frames are removed once the video is encoded
@@ -219,42 +220,79 @@ def test_all_products_are_fetched_for_each_step(maps, api):
     assert fetched == expected
 
 
-def test_grid_frame(maps):
-    run_dir = maps._run_dir(RUN_00)
-    for product in maps.products:
-        os.makedirs(os.path.join(run_dir, product.key), exist_ok=True)
-        color = {'t500': 'red', 'snowfall': 'blue', 'tp_5mm': 'green'}
-        Image.new('RGB', (40, 30),
-                  color[product.key]).save(maps._frame_path(product, RUN_00, 6))
-    frame = maps._grid_frame(RUN_00, 6)
-    assert frame.size == (40, 30)
-    assert frame.getpixel((5, 5)) == (255, 0, 0)  # t500 top left
-    assert frame.getpixel((5, 20))[2] > 200  # snowfall bottom left
-    assert frame.getpixel((25, 20))[1] > 100  # tp_5mm bottom right
+def opencharts_like(path, color):
+    """Title, map, legend and footer, separated by white rows."""
+    img = Image.new('RGB', (200, 180), 'white')
+    img.paste('black', (20, 5, 180, 10))  # title
+    img.paste(color, (2, 25, 198, 121))  # map
+    img.paste('gray', (50, 132, 150, 143))  # legend
+    img.paste('black', (5, 160, 195, 171))  # footer
+    img.save(path)
 
 
-def test_badge_is_drawn_on_its_product_only(tmp_path):
+def test_crop_to_map(tmp_path):
+    path = str(tmp_path / 'frame.png')
+    opencharts_like(path, 'red')
+    with Image.open(path) as img:
+        cropped = crop_to_map(img)
+    # map top to legend bottom, with a margin of 5 rows
+    assert cropped.size == (200, 128)
+    assert cropped.getpixel((100, 5)) == (255, 0, 0)
+    assert cropped.getpixel((100, 120)) == (128, 128, 128)
+
+
+def test_crop_to_map_cuts_side_margins(tmp_path):
+    path = str(tmp_path / 'frame.png')
+    opencharts_like(path, 'red')
+    with Image.open(path) as img:
+        img.paste('white', (0, 25, 30, 121))  # map starts at x=30
+        img.paste('white', (170, 25, 200, 121))  # and ends at x=170
+        cropped = crop_to_map(img)
+    assert cropped.size == (140 + 2 * 5, 128)
+    assert cropped.getpixel((5, 5)) == (255, 0, 0)
+
+
+def test_crop_to_map_keeps_other_images():
+    img = Image.new('RGB', (40, 30), 'red')
+    assert crop_to_map(img) is img
+
+
+@pytest.fixture
+def big_maps(tmp_path):
     maps = EcmwfMaps({**CONFIG, 'panel_width': 100}, data_dir=str(tmp_path))
-    run_dir = maps._run_dir(RUN_00)
+    colors = {'t500': 'red', 'snowfall': 'blue', 'tp_5mm': 'green'}
     for product in maps.products:
-        os.makedirs(os.path.join(run_dir, product.key), exist_ok=True)
-        Image.new('RGB', (200, 180),
-                  'blue').save(maps._frame_path(product, RUN_00, 6))
-    frame = maps._grid_frame(RUN_00, 6)
-    w, h = 100, 90  # panels of 2x2 with panel_width 100
-    assert frame.size == (2 * w, 2 * h)
-    snowfall = frame.crop((0, h, w, 2 * h))
-    tp_5mm = frame.crop((w, h, 2 * w, 2 * h))
-    assert snowfall.getcolors() == [(w * h, (0, 0, 255))]
-    # white box and black text of the badge
-    assert (255, 255, 255) in [c for _, c in tp_5mm.getcolors(w * h)]
+        path = maps._frame_path(product, RUN_00, 6)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        opencharts_like(path, colors[product.key])
+    return maps
 
 
-def test_info_panel_shows_lead_time(maps):
-    panel = maps._info_panel(RUN_00, 48, (320, 288))
-    assert panel.size == (320, 288)
-    # some text is drawn on the white panel
-    assert panel.getextrema() != ((255, 255), (255, 255), (255, 255))
+def test_grid_frame(big_maps):
+    frame = big_maps._grid_frame(RUN_00, 6)
+    # header of 12, two rows of 64 (128 cropped, scaled by 0.5), gap of 4
+    assert frame.size == (200, 12 + 64 + 4 + 64)
+    assert frame.getpixel((50, 12 + 30)) == (255, 0, 0)  # t500
+    assert frame.getpixel((150, 12 + 30)) == (0, 0, 255)  # snowfall
+    assert frame.getpixel((50, 80 + 40))[1] > 100  # tp_5mm
+    assert frame.getpixel((150, 80 + 40)) == (255, 255, 255)  # empty
+
+
+def test_badge_is_drawn_on_its_product_only(big_maps):
+    frame = big_maps._grid_frame(RUN_00, 6)
+    corner = (0, 0, 40, 15)
+    snowfall = frame.crop((100, 12, 200, 76)).crop(corner)
+    tp_5mm = frame.crop((0, 80, 100, 144)).crop(corner)
+    black = (0, 0, 0)
+    assert black not in [c for _, c in snowfall.getcolors(600)]
+    assert black in [c for _, c in tp_5mm.getcolors(600)]
+
+
+def test_header_shows_lead_time(maps):
+    header = maps._header(RUN_00, 48, 400)
+    assert header.width == 400
+    # some text is drawn on the white header
+    assert header.getextrema() != ((255, 255), (255, 255), (255, 255))
 
 
 def test_first_set_after_startup_is_not_broadcast(maps, api):
@@ -383,8 +421,8 @@ def test_caption(maps, api):
     maps.refresh()
     assert maps.caption(maps.latest_video()) == (
         'Central Europe · run Sun 06 Dec 2026 00 UTC\n'
-        '500 hPa temperature\n'
-        'Snowfall | P(>5 mm)')
+        '500 hPa temperature | Snowfall\n'
+        'P(>5 mm)')
 
 
 def test_load_map_sets(tmp_path):

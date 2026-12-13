@@ -14,9 +14,6 @@ from opencharts import (RateLimited, RateLimiter, get_json, download_png,
                         is_png, newest_run, previous_run)
 from video import frames_to_mp4, grid
 
-# cell of the layout that shows region, lead time and run
-INFO_PANEL = 'info'
-
 
 @dataclass(frozen=True)
 class MapProduct:
@@ -46,7 +43,9 @@ class EcmwfMaps:
     """Turns Opencharts map products into one video per run.
 
     Every frame of the video is a grid of all products at the same step,
-    arranged as in `layout`, so they play in sync.
+    arranged as in `layout`, so they play in sync. Each map is cropped to
+    the map and its legend; a header above the grid shows lead time, valid
+    time and run.
 
     `refresh()` is blocking and meant to run in a background thread. It
     looks for the newest complete 00/12 UTC run and downloads its frames.
@@ -77,8 +76,7 @@ class EcmwfMaps:
         self._panel_width = config.get('panel_width', 640)
         self.products = [MapProduct(**p) for p in config['products']]
         self.layout = self._check_layout(
-            config.get('layout',
-                       [[p.key for p in self.products] + [INFO_PANEL]]))
+            config.get('layout', [[p.key for p in self.products]]))
 
         self._data_dir = data_dir
         self._limiter = limiter if limiter is not None else RateLimiter()
@@ -98,7 +96,7 @@ class EcmwfMaps:
     def _check_layout(self, layout):
         keys = [p.key for p in self.products]
         cells = [cell for row in layout for cell in row]
-        unknown = set(cells) - set(keys) - {INFO_PANEL}
+        unknown = set(cells) - set(keys)
         if unknown:
             raise ValueError(f'Unknown products in layout: {sorted(unknown)}')
         missing = set(keys) - set(cells)
@@ -135,13 +133,10 @@ class EcmwfMaps:
 
     def caption(self, video):
         labels = {p.key: p.label for p in self.products}
-        rows = [
-            ' | '.join(labels[cell] for cell in row if cell != INFO_PANEL)
-            for row in self.layout
-        ]
+        rows = [' | '.join(labels[cell] for cell in row) for row in self.layout]
         return '\n'.join(
             [f'{self.name} · run {video.base_time:%a %d %b %Y %H} UTC'] +
-            [row for row in rows if row])
+            rows)
 
     @property
     def is_refreshing(self):
@@ -308,48 +303,48 @@ class EcmwfMaps:
 
     def _grid_frame(self, base_time, step):
         products = {p.key: p for p in self.products}
-        first = self._frame_path(self.products[0], base_time, step)
-        with Image.open(first) as img:
-            w, h = img.size
-        panel_size = (self._panel_width, round(h * self._panel_width / w))
-        rows = [[
-            self._info_panel(base_time, step, panel_size) if cell == INFO_PANEL
-            else self._panel(products[cell], base_time, step, panel_size)
-            for cell in row
-        ] for row in self.layout]
-        return grid(rows, panel_size)
+        rows = [[self._panel(products[cell], base_time, step) for cell in row]
+                for row in self.layout]
+        # all cells as high as the highest map, maps keep their aspect ratio
+        cell_h = max(p.height for row in rows for p in row)
+        maps = grid(rows, (self._panel_width, cell_h),
+                    row_gap=round(self._panel_width * 0.04))
+        header = self._header(base_time, step, maps.width)
+        frame = Image.new('RGB', (maps.width, header.height + maps.height),
+                          'white')
+        frame.paste(header, (0, 0))
+        frame.paste(maps, (0, header.height))
+        return frame
 
-    def _panel(self, product, base_time, step, size):
-        path = self._frame_path(product, base_time, step)
-        if not product.badge:
-            return path
-        with Image.open(path) as img:
-            panel = img.convert('RGB').resize(size, Image.LANCZOS)
-        draw_badge(panel, product.badge)
+    def _panel(self, product, base_time, step):
+        with Image.open(self._frame_path(product, base_time, step)) as img:
+            panel = crop_to_map(img.convert('RGB'))
+        w = self._panel_width
+        panel = panel.resize((w, round(panel.height * w / panel.width)),
+                             Image.LANCZOS)
+        if product.badge:
+            draw_badge(panel, product.badge)
         return panel
 
-    def _info_panel(self, base_time, step, size):
-        w, h = size
-        panel = Image.new('RGB', size, 'white')
-        draw = ImageDraw.Draw(panel)
+    def _header(self, base_time, step, width):
+        h = max(12, round(self._panel_width * 0.05))
+        header = Image.new('RGB', (width, h), 'white')
+        draw = ImageDraw.Draw(header)
         valid_time = base_time + datetime.timedelta(hours=step)
-        lines = [
-            (self.name, 0.07, 'black'),
-            (f'+{step}h', 0.18, 'black'),
-            (f'{valid_time:%a %d %b %Y %H} UTC', 0.06, 'black'),
-            (f'run {base_time:%a %d %b %Y %H} UTC', 0.045, 'dimgray'),
-        ]
-        fonts = [ImageFont.load_default(size=round(h * s)) for _, s, _ in lines]
-        gap = round(h * 0.04)
-        heights = [
-            draw.textbbox((0, 0), text, font=font)[3]
-            for (text, _, _), font in zip(lines, fonts)
-        ]
-        y = (h - sum(heights) - gap * (len(lines) - 1)) / 2
-        for (text, _, color), font, line_h in zip(lines, fonts, heights):
-            draw.text((w / 2, y), text, fill=color, font=font, anchor='mt')
-            y += line_h + gap
-        return panel
+        big = ImageFont.load_default(size=round(h * 0.6))
+        small = ImageFont.load_default(size=round(h * 0.4))
+        pad = round(h * 0.3)
+        draw.text((pad, h / 2),
+                  f'{self.name}   +{step}h   {valid_time:%a %d %b %Y %H} UTC',
+                  fill='black',
+                  font=big,
+                  anchor='lm')
+        draw.text((width - pad, h / 2),
+                  f'run {base_time:%a %d %b %Y %H} UTC',
+                  fill='dimgray',
+                  font=small,
+                  anchor='rm')
+        return header
 
     def _remove_frames(self, base_time):
         # everything in the run folder except the video
@@ -407,24 +402,64 @@ class EcmwfMaps:
                               ignore_errors=True)
 
 
-def draw_badge(panel, text):
-    """Draw `text` in a box at the top left of the map area.
+def crop_to_map(img, gap=10, threshold=245):
+    """Crop an Opencharts image to its map and legend.
 
-    The maps of the Opencharts API start below their title, at about 16 %
-    of the image height.
+    The image is made of blocks separated by white rows: title, subtitle,
+    map, legend and the footer with copyright and logo. The map is the
+    highest block; everything from it down to the footer is kept, as wide
+    as the map. An image
+    that does not look like this is returned unchanged.
     """
+    mask = img.convert('L').point(lambda v: 255 if v < threshold else 0)
+    _, rows = mask.getprojection()
+    blocks, start, white = [], None, 0
+    for y, dark in enumerate(rows):
+        if dark:
+            if start is None:
+                start = y
+            end, white = y, 0
+        elif start is not None:
+            white += 1
+            if white >= gap:
+                blocks.append((start, end))
+                start = None
+    if start is not None:
+        blocks.append((start, end))
+
+    if len(blocks) < 3:
+        return img
+    map_index = max(range(len(blocks)),
+                    key=lambda i: blocks[i][1] - blocks[i][0])
+    if map_index >= len(blocks) - 2:
+        # nothing between the map and the footer: no legend
+        return img
+    top, bottom = blocks[map_index][0], blocks[-2][1]
+    # left and right edge of the map, the legend is narrower
+    columns, _ = mask.crop((0, top, img.width,
+                            blocks[map_index][1] + 1)).getprojection()
+    left = columns.index(1)
+    right = len(columns) - columns[::-1].index(1)
+    margin = gap // 2
+    return img.crop((max(0, left - margin), max(0, top - margin),
+                     min(img.width, right + margin),
+                     min(img.height, bottom + margin + 1)))
+
+
+def draw_badge(panel, text):
+    """Draw `text` in a box at the top left of a cropped map."""
     w, h = panel.size
     draw = ImageDraw.Draw(panel)
-    font = ImageFont.load_default(size=max(8, round(h * 0.05)))
-    pad = max(2, round(h * 0.01))
-    x, y = round(w * 0.015) + pad, round(h * 0.175) + pad
+    font = ImageFont.load_default(size=max(8, round(w * 0.04)))
+    pad = max(2, round(w * 0.008))
+    x, y = round(w * 0.01) + pad, round(w * 0.01) + pad
     left, top, right, bottom = draw.textbbox((x, y), text, font=font)
     draw.rounded_rectangle(
         (left - pad, top - pad, right + pad, bottom + pad),
         radius=pad,
         fill='white',
         outline='black',
-        width=max(1, round(h * 0.004)))
+        width=max(1, round(w * 0.002)))
     draw.text((x, y), text, fill='black', font=font)
 
 

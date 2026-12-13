@@ -85,3 +85,12 @@ def test_grid(tmp_path):
     assert image.getpixel((25, 5)) == (0, 0, 255)  # scaled to the panel
     assert image.getpixel((5, 20)) == (255, 0, 0)
     assert image.getpixel((25, 20)) == (255, 255, 255)  # empty cell
+
+
+def test_grid_keeps_aspect_ratio_and_row_gap():
+    wide = Image.new('RGB', (40, 10), 'red')
+    image = grid([[wide], [wide]], (20, 15), row_gap=2)
+    assert image.size == (20, 32)
+    assert image.getpixel((10, 2)) == (255, 0, 0)  # 20x5 at the top
+    assert image.getpixel((10, 10)) == (255, 255, 255)  # rest of the cell
+    assert image.getpixel((10, 18)) == (255, 0, 0)  # second row

@@ -21,8 +21,9 @@ first_step: 6
 step_interval: 6
 last_step: 240
 fps: 2.5
-# width of one map in the grid, the frames of the API are 2000x1800
-panel_width: 800
+# width of one map in the grid, the frames of the API are 2000x1800 and
+# are cropped to map and legend
+panel_width: 960
 products:
   - key: t850
     label: 850 hPa temperature
@@ -34,6 +35,11 @@ products:
     product: medium-mslp-rain
     params:
       interval: 6
+  - key: wind300
+    label: 300 hPa wind
+    product: medium-uv-z
+    params:
+      level: 300
   # ensemble probability of more than `threshold` metres in the last 6h
   - key: tp_5mm
     label: P(>5 mm)
@@ -42,14 +48,7 @@ products:
       layer_name: tp_proba_interval
       threshold: "0.005"
     badge: "> 5 mm"
-  - key: tp_10mm
-    label: P(>10 mm)
-    product: medium-ens-tp
-    params:
-      layer_name: tp_proba_interval
-      threshold: "0.01"
-    badge: "> 10 mm"
-# rows of the grid, a cell `info` would show region, lead time and run
+# rows of the grid
 layout:
   - [t850, precipitation]
-  - [tp_5mm, tp_10mm]
+  - [wind300, tp_5mm]

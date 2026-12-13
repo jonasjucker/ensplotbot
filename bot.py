@@ -409,7 +409,7 @@ class PlotBot:
         if self._map_sets:
             text += [
                 f"- /maps gets a map video for {self._map_region_list()} "
-                "(850 hPa temperature, precipitation and its probability).",
+                "(850 hPa temperature, precipitation, 300 hPa wind).",
                 "- /subscribe\\_maps and /unsubscribe\\_maps start and stop "
                 "them twice a day.",
             ]
