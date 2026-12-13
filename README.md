@@ -1,16 +1,37 @@
 # [EnsPlotBot](https://t.me/EnsPlotBot)
 
-I am a Telegram bot that provides ECMWF meteograms for various locations in Switzerland. Users can subscribe to daily forecasts or request one-time forecasts for specific locations.
+I am a Telegram bot that provides ECMWF ensemble forecasts: meteograms for many locations, mostly in Switzerland (also some in France and Japan), and forecast map videos for Central Europe, Europe and Eastern Asia. Users can get them once or subscribe to get them after every 00 and 12 UTC run, usually around 8:00 and 20:00.
+
+### Meteograms
+
+For each location the bot sends the 10-day and 15-day meteograms and the plume diagram.
 
 <img src="pics/Bern_classical_10d.png" width="300">  <img src="pics/Bern_classical_15d.png" width="300"> <img src="pics/Bern_classical_plume.png" width="300">
 
-## Features
+### Map videos
 
-- Subscribe to daily ECMWF meteograms for specific locations.
-- Request one-time ECMWF meteograms for specific locations.
-- View available locations
-- Unsubscribe from daily forecasts
-- Forecast map videos for Central Europe, Europe and Eastern Asia (850 hPa temperature, precipitation, 300 hPa wind and the probability of more than 5 mm), on request with `/maps` or twice a day with `/subscribe_maps`
+For each region the bot sends a video from +6h to +240h in steps of 6 hours. Every frame shows four maps for the same time: 850 hPa temperature, 6-hour precipitation with mean sea level pressure, 300 hPa wind and the ensemble probability of more than 5 mm of precipitation in 6 hours.
+
+<img src="pics/central_europe_maps.png" width="900">
+
+*A frame of the Central Europe video.*
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `/locations` | List all available locations, grouped by region |
+| `/plots` | Get the meteograms for a location once |
+| `/subscribe` | Get the meteograms for a location after every run |
+| `/unsubscribe` | Stop the meteograms for a location |
+| `/maps` | Get the map video for a region once |
+| `/subscribe_maps` | Get the map video for a region after every run |
+| `/unsubscribe_maps` | Stop the map video for a region |
+| `/help` | Show what the bot can do |
+| `/cancel` | Cancel the current operation |
+| `/stats` | Activity and subscription summary (admins only) |
+
+All commands except `/stats` are in the menu at the bottom of the chat.
 
 ## Downloads
 
