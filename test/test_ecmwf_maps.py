@@ -15,15 +15,23 @@ from ecmwf_maps import EcmwfMaps, crop_to_map, load_map_sets
 from opencharts import RateLimiter
 
 CONFIG = {
-    'key': 'central_europe',
-    'name': 'Central Europe',
-    'projection': 'opencharts_central_europe',
+    'key':
+    'central_europe',
+    'name':
+    'Central Europe',
+    'projection':
+    'opencharts_central_europe',
     'run_hours': [0, 12],
-    'first_step': 6,
-    'step_interval': 6,
-    'last_step': 24,
-    'fps': 4,
-    'panel_width': 20,
+    'first_step':
+    6,
+    'step_interval':
+    6,
+    'last_step':
+    24,
+    'fps':
+    4,
+    'panel_width':
+    20,
     'products': [
         {
             'key': 't500',
@@ -203,9 +211,8 @@ def test_refresh_builds_one_grid_video(maps, api):
     n_frames, _ = imageio_ffmpeg.count_frames_and_secs(video.path)
     assert n_frames == len(maps.steps)
     # frames are removed once the video is encoded
-    assert sorted(os.listdir(os.path.dirname(video.path))) == [
-        video.filename, f'{video.filename}.json'
-    ]
+    assert sorted(os.listdir(os.path.dirname(
+        video.path))) == [video.filename, f'{video.filename}.json']
 
 
 def test_all_products_are_fetched_for_each_step(maps, api):
@@ -214,8 +221,9 @@ def test_all_products_are_fetched_for_each_step(maps, api):
                 params['step'])
                for url, params in api.calls if '/products/' in url}
     expected = {(p, t, s)
-                for p, t in [('medium-t-z', None), ('medium-snowfall', None),
-                             ('medium-ens-tp', '0.005')]
+                for p, t in [('medium-t-z',
+                              None), ('medium-snowfall',
+                                      None), ('medium-ens-tp', '0.005')]
                 for s in maps.steps}
     assert fetched == expected
 

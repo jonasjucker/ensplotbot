@@ -518,9 +518,8 @@ def test_broadcast_maps_to_each_region_once(map_bot, db, telegram):
     db.map_subscriptions = {'central_europe': [1, 2], 'europe': [2]}
     asyncio.run(map_bot._deliver())
     asyncio.run(map_bot._deliver())
-    assert [
-        c.kwargs['chat_id'] for c in telegram.send_video.call_args_list
-    ] == [1, 2, 2]
+    assert [c.kwargs['chat_id']
+            for c in telegram.send_video.call_args_list] == [1, 2, 2]
 
 
 def test_send_map_videos_error_is_logged(map_bot, map_sets, telegram):

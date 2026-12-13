@@ -133,10 +133,11 @@ class EcmwfMaps:
 
     def caption(self, video):
         labels = {p.key: p.label for p in self.products}
-        rows = [' | '.join(labels[cell] for cell in row) for row in self.layout]
+        rows = [
+            ' | '.join(labels[cell] for cell in row) for row in self.layout
+        ]
         return '\n'.join(
-            [f'{self.name} · run {video.base_time:%a %d %b %Y %H} UTC'] +
-            rows)
+            [f'{self.name} · run {video.base_time:%a %d %b %Y %H} UTC'] + rows)
 
     @property
     def is_refreshing(self):
@@ -436,14 +437,14 @@ def crop_to_map(img, gap=10, threshold=245):
         return img
     top, bottom = blocks[map_index][0], blocks[-2][1]
     # left and right edge of the map, the legend is narrower
-    columns, _ = mask.crop((0, top, img.width,
-                            blocks[map_index][1] + 1)).getprojection()
+    columns, _ = mask.crop(
+        (0, top, img.width, blocks[map_index][1] + 1)).getprojection()
     left = columns.index(1)
     right = len(columns) - columns[::-1].index(1)
     margin = gap // 2
-    return img.crop((max(0, left - margin), max(0, top - margin),
-                     min(img.width, right + margin),
-                     min(img.height, bottom + margin + 1)))
+    return img.crop(
+        (max(0, left - margin), max(0, top - margin),
+         min(img.width, right + margin), min(img.height, bottom + margin + 1)))
 
 
 def draw_badge(panel, text):
@@ -454,12 +455,11 @@ def draw_badge(panel, text):
     pad = max(2, round(w * 0.008))
     x, y = round(w * 0.01) + pad, round(w * 0.01) + pad
     left, top, right, bottom = draw.textbbox((x, y), text, font=font)
-    draw.rounded_rectangle(
-        (left - pad, top - pad, right + pad, bottom + pad),
-        radius=pad,
-        fill='white',
-        outline='black',
-        width=max(1, round(w * 0.002)))
+    draw.rounded_rectangle((left - pad, top - pad, right + pad, bottom + pad),
+                           radius=pad,
+                           fill='white',
+                           outline='black',
+                           width=max(1, round(w * 0.002)))
     draw.text((x, y), text, fill='black', font=font)
 
 
