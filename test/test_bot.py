@@ -21,23 +21,33 @@ from location import PlotSet
 STATIONS = yaml.safe_load("""
 - name: Zürich
   region: Zurich
+  country: Switzerland
   lat: 47.3667
   lon: 8.55
 
 - name: Basel
   region: Basilea
+  country: Switzerland
   lat: 47.5584
   lon: 7.57327
 
 - name: Bern
   region: Canton Berne
+  country: Switzerland
   lat: 47.5056
   lon: 8.72413
 
 - name: St. Gallen
   region: Eastern Switzerland
+  country: Switzerland
   lat: 47.42
   lon: 9.37
+
+- name: Chamonix
+  region: France
+  country: France
+  lat: 45.9238
+  lon: 6.86933
 """)
 
 MAP_CONFIG = {
@@ -231,9 +241,9 @@ class Chat:
 
 def test_available_locations(bot):
     assert bot._available_locations() == [
-        '_Available locations_', '', '*Basilea*', '- Basel', '',
-        '*Canton Berne*', '- Bern', '', '*Eastern Switzerland*',
-        '- St. Gallen', '', '*Zurich*', '- Zürich'
+        '_Available locations_', '', '*France*', '- Chamonix', '',
+        '*Switzerland*', '_Basilea_', '- Basel', '_Canton Berne_', '- Bern',
+        '_Eastern Switzerland_', '- St. Gallen', '_Zurich_', '- Zürich'
     ]
 
 
@@ -307,27 +317,30 @@ def test_unknown_command_shows_help(bot, telegram):
 
 def test_one_time_request(bot, ecmwf, telegram):
     ecmwf.make_ready('Bern')
-    Chat(bot).send('/plots', 'Canton Berne', 'Bern')
+    Chat(bot).send('/plots', 'Switzerland', 'Canton Berne', 'Bern')
     assert 'Bern' in texts(telegram)
     assert telegram.send_photo.call_count == 3
 
 
 def test_station_name_with_regex_characters(bot, ecmwf, telegram):
     ecmwf.make_ready('St. Gallen')
-    Chat(bot).send('/plots', 'Eastern Switzerland', 'St. Gallen')
+    Chat(bot).send('/plots', 'Switzerland', 'Eastern Switzerland',
+                   'St. Gallen')
     assert telegram.send_photo.call_count == 3
 
 
 def test_new_command_restarts_conversation(bot, db, ecmwf, telegram):
     ecmwf.make_ready('Bern')
     # /subscribe is left half way, /plots must win
-    Chat(bot).send('/subscribe', '/plots', 'Canton Berne', 'Bern')
+    Chat(bot).send('/subscribe', '/plots', 'Switzerland', 'Canton Berne',
+                   'Bern')
     db.add_subscription.assert_not_called()
     assert telegram.send_photo.call_count == 3
 
 
 def test_cancel_ends_conversation(bot, db, telegram):
-    Chat(bot).send('/subscribe', 'Canton Berne', '/cancel', 'Bern')
+    Chat(bot).send('/subscribe', 'Switzerland', 'Canton Berne', '/cancel',
+                   'Bern')
     db.add_subscription.assert_not_called()
     assert 'Bye! I hope we can talk again some day.' in texts(telegram)
     assert texts(telegram)[-1].startswith('This selection has expired')
@@ -339,14 +352,15 @@ def test_cancel_without_conversation(bot, telegram):
 
 
 def test_unexpected_answer_keeps_conversation(bot, db, telegram):
-    Chat(bot).send('/subscribe', 'Canton Berne', 'Paris', 'Bern')
+    Chat(bot).send('/subscribe', 'Switzerland', 'Canton Berne', 'Paris',
+                   'Bern')
     assert 'Please choose one of the buttons, or type /cancel.' in texts(
         telegram)
     db.add_subscription.assert_called_once_with('Bern', 42)
 
 
 def test_conversations_of_users_are_separate(bot, db, telegram):
-    Chat(bot, user_id=1).send('/subscribe', 'Canton Berne')
+    Chat(bot, user_id=1).send('/subscribe', 'Switzerland', 'Canton Berne')
     Chat(bot, user_id=2).send('/plots')
     Chat(bot, user_id=1).send('Bern')
     db.add_subscription.assert_called_once_with('Bern', 1)
@@ -354,8 +368,34 @@ def test_conversations_of_users_are_separate(bot, db, telegram):
 
 def test_subscribe_hides_subscribed_stations(bot, db, telegram):
     db.subscriptions = {'Bern': [42]}
-    Chat(bot).send('/subscribe', 'Canton Berne')
+    Chat(bot).send('/subscribe', 'Switzerland', 'Canton Berne')
     assert texts(telegram)[-1] == 'Sorry, no more stations for you here'
+
+
+def test_country_keyboard_then_regions(bot, telegram):
+    Chat(bot).send('/plots')
+    assert texts(telegram)[-1] == 'Choose a country'
+    Chat(bot).send('Switzerland')
+    assert texts(telegram)[-1] == 'Choose a region'
+
+
+def test_country_with_one_region_skips_region(bot, ecmwf, telegram):
+    ecmwf.make_ready('Chamonix')
+    Chat(bot).send('/plots', 'France')
+    assert texts(telegram)[-1] == 'Choose a station'
+    Chat(bot).send('Chamonix')
+    assert telegram.send_photo.call_count == 3
+
+
+def test_subscribe_country_with_one_region(bot, db, telegram):
+    Chat(bot).send('/subscribe', 'France', 'Chamonix')
+    db.add_subscription.assert_called_once_with('Chamonix', 42)
+
+
+def test_region_is_not_accepted_as_country(bot, telegram):
+    Chat(bot).send('/plots', 'Canton Berne')
+    assert texts(telegram)[-1] == (
+        'Please choose one of the buttons, or type /cancel.')
 
 
 def test_unsubscribe(bot, db, telegram):
@@ -382,7 +422,7 @@ def test_conversation_timeout_removes_keyboard(bot, telegram):
 
 
 def test_request_is_sent_when_ready(bot, ecmwf, telegram):
-    Chat(bot).send('/plots', 'Canton Berne', 'Bern')
+    Chat(bot).send('/plots', 'Switzerland', 'Canton Berne', 'Bern')
     assert telegram.send_photo.call_count == 0
     assert (42, PLOTS, 'Bern') in bot._pending
 
@@ -395,20 +435,20 @@ def test_request_is_sent_when_ready(bot, ecmwf, telegram):
 def test_request_for_missing_plots_starts_worker_with_priority(
         bot, db, ecmwf, telegram):
     db.subscriptions = {'Basel': [7]}
-    Chat(bot).send('/plots', 'Canton Berne', 'Bern')
+    Chat(bot).send('/plots', 'Switzerland', 'Canton Berne', 'Bern')
     assert ecmwf.refreshed[0] == ['Bern', 'Basel']
 
 
 def test_request_twice_is_sent_once(bot, ecmwf, telegram):
-    Chat(bot).send('/plots', 'Canton Berne', 'Bern', '/plots', 'Canton Berne',
-                   'Bern')
+    Chat(bot).send('/plots', 'Switzerland', 'Canton Berne', 'Bern', '/plots',
+                   'Switzerland', 'Canton Berne', 'Bern')
     ecmwf.make_ready('Bern')
     asyncio.run(bot._deliver())
     assert telegram.send_photo.call_count == 3
 
 
 def test_request_expires_with_message(bot, telegram):
-    Chat(bot).send('/plots', 'Canton Berne', 'Bern')
+    Chat(bot).send('/plots', 'Switzerland', 'Canton Berne', 'Bern')
     bot._pending[(42, PLOTS, 'Bern')] = time.monotonic() - 1
     asyncio.run(bot._deliver())
     assert bot._pending == {}

@@ -13,13 +13,12 @@ from telegram.ext import (CommandHandler, MessageHandler, Application, filters,
 
 from logger_config import logger
 
-from constants import (TIMEOUT_IN_SEC, STATION_SELECT_ONE_TIME,
-                       STATION_SELECT_SUBSCRIBE, ONE_TIME, SUBSCRIBE,
-                       UNSUBSCRIBE, MAP_ONE_TIME, MAP_SUBSCRIBE,
-                       MAP_UNSUBSCRIBE, VALID_SUMMARY_INTERVALS,
-                       BOT_DEFAULT_USER_ID, PREFETCH_INTERVAL,
-                       DELIVER_INTERVAL, PLOTS_REQUEST_TIMEOUT,
-                       MAPS_REQUEST_TIMEOUT)
+from constants import (
+    TIMEOUT_IN_SEC, STATION_SELECT_ONE_TIME, STATION_SELECT_SUBSCRIBE,
+    ONE_TIME, SUBSCRIBE, UNSUBSCRIBE, MAP_ONE_TIME, MAP_SUBSCRIBE,
+    MAP_UNSUBSCRIBE, COUNTRY_SELECT_ONE_TIME, COUNTRY_SELECT_SUBSCRIBE,
+    VALID_SUMMARY_INTERVALS, BOT_DEFAULT_USER_ID, PREFETCH_INTERVAL,
+    DELIVER_INTERVAL, PLOTS_REQUEST_TIMEOUT, MAPS_REQUEST_TIMEOUT)
 
 PLOTS, MAPS = 'plots', 'maps'
 
@@ -56,6 +55,16 @@ class PlotBot:
         self._station_regions = sorted(
             {station["region"]
              for station in station_config})
+        # country -> its regions
+        self._regions_of_country = {}
+        for station in station_config:
+            regions = self._regions_of_country.setdefault(
+                station["country"], set())
+            regions.add(station["region"])
+        self._regions_of_country = {
+            country: sorted(regions)
+            for country, regions in sorted(self._regions_of_country.items())
+        }
 
         # requests waiting for plots or videos:
         # (user_id, PLOTS or MAPS, station or map region) -> deadline
@@ -79,14 +88,22 @@ class PlotBot:
     def _add_handlers(self):
         stations = _exact_match(self._station_names)
         regions = _exact_match(self._station_regions)
-        selections = [self._station_names, self._station_regions]
+        countries = _exact_match(self._regions_of_country)
+        selections = [
+            self._station_names, self._station_regions,
+            list(self._regions_of_country)
+        ]
 
         entry_points = [
-            CommandHandler('plots', self._choose_region_for_plots),
-            CommandHandler('subscribe', self._choose_region_for_subscription),
+            CommandHandler('plots', self._choose_country_for_plots),
+            CommandHandler('subscribe', self._choose_country_for_subscription),
             CommandHandler('unsubscribe', self._revoke_station),
         ]
         states = {
+            COUNTRY_SELECT_ONE_TIME:
+            [MessageHandler(countries, self._choose_region_for_plots)],
+            COUNTRY_SELECT_SUBSCRIBE:
+            [MessageHandler(countries, self._choose_region_for_subscription)],
             STATION_SELECT_ONE_TIME:
             [MessageHandler(regions, self._choose_all_station)],
             ONE_TIME: [
@@ -386,12 +403,17 @@ class PlotBot:
 
     def _available_locations(self):
         text = ["_Available locations_"]
-        for location in self._station_regions:
-            text.append(f'')
-            text.append(f'*{location}*')
-            text.extend([
-                f'- {n}' for n in self._get_station_names_for_region(location)
-            ])
+        for country, regions in self._regions_of_country.items():
+            text.append('')
+            text.append(f'*{country}*')
+            for region in regions:
+                # a country with one region needs no region heading
+                if len(regions) > 1:
+                    text.append(f'_{region}_')
+                text.extend([
+                    f'- {n}'
+                    for n in self._get_station_names_for_region(region)
+                ])
         return text
 
     def _help_text(self):
@@ -498,30 +520,55 @@ class PlotBot:
 
     # ---- meteograms ----
 
+    async def _choose_country_for_plots(self, update: Update,
+                                        context: CallbackContext) -> int:
+        await self._send_keyboard(update, list(self._regions_of_country),
+                                  'country')
+        return COUNTRY_SELECT_ONE_TIME
+
+    async def _choose_country_for_subscription(
+            self, update: Update, context: CallbackContext) -> int:
+        await self._send_keyboard(update, list(self._regions_of_country),
+                                  'country')
+        return COUNTRY_SELECT_SUBSCRIBE
+
     async def _choose_region_for_plots(self, update: Update,
                                        context: CallbackContext) -> int:
-        await self._send_keyboard(update, self._station_regions, 'region')
+        regions = self._regions_of_country[update.message.text]
+        if len(regions) == 1:
+            # nothing to choose: straight to the stations
+            return await self._send_stations(update, regions[0])
+        await self._send_keyboard(update, regions, 'region')
         return STATION_SELECT_ONE_TIME
 
     async def _choose_region_for_subscription(self, update: Update,
                                               context: CallbackContext) -> int:
-        await self._send_keyboard(update, self._station_regions, 'region')
+        regions = self._regions_of_country[update.message.text]
+        if len(regions) == 1:
+            return await self._send_unsubscribed_stations(update, regions[0])
+        await self._send_keyboard(update, regions, 'region')
         return STATION_SELECT_SUBSCRIBE
 
     async def _choose_all_station(self, update: Update,
                                   context: CallbackContext) -> int:
-        await self._send_keyboard(
-            update, self._get_station_names_for_region(update.message.text),
-            'station')
-        return ONE_TIME
+        return await self._send_stations(update, update.message.text)
 
     async def _choose_station(self, update: Update,
                               context: CallbackContext) -> int:
+        return await self._send_unsubscribed_stations(update,
+                                                      update.message.text)
+
+    async def _send_stations(self, update: Update, region) -> int:
+        await self._send_keyboard(update,
+                                  self._get_station_names_for_region(region),
+                                  'station')
+        return ONE_TIME
+
+    async def _send_unsubscribed_stations(self, update: Update, region) -> int:
         # only stations the user has not subscribed to yet
         subscribed = self._db.get_subscriptions_by_user(update.message.chat_id)
         names = [
-            name
-            for name in self._get_station_names_for_region(update.message.text)
+            name for name in self._get_station_names_for_region(region)
             if name not in subscribed
         ]
         keyboard_sent = await self._send_keyboard(update, names, 'station')

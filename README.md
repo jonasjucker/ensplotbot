@@ -70,6 +70,7 @@ To add a new location to the bot, follow these steps:
     - name: Geneva
       api_name: Gen%C3%A8ve # needed for names with special character like é or è
       region: Romandie
+      country: Switzerland
       lat: 46.2022
       lon: 6.14569
     ```

@@ -1,21 +1,25 @@
 # Zurich
 - name: Zürich
   region: Zurich
+  country: Switzerland
   lat: 47.3667
   lon: 8.55
   
 - name: Winterthur
   region: Zurich
+  country: Switzerland
   lat: 47.5056
   lon: 8.72413
   
 - name: Embrach
   region: Zurich
+  country: Switzerland
   lat: 47.5056
   lon: 8.59406
 
 - name: Uster
   region: Zurich
+  country: Switzerland
   lat: 47.3471
   lon: 8.72091
 
@@ -23,267 +27,317 @@
 - name: St. Gallen
   api_name: Sankt+Gallen
   region: Eastern Switzerland
+  country: Switzerland
   lat: 47.4239
   lon: 9.37477
 
 - name: Appenzell
   region: Eastern Switzerland
+  country: Switzerland
   lat: 47.331
   lon: 9.40996
 
 - name: Frauenfeld
   region: Eastern Switzerland
+  country: Switzerland
   lat: 47.5578
   lon: 8.89893
 
 # Aargau/Solothurn
 - name: Aarau
   region: Aargau/Solothurn
+  country: Switzerland
   lat: 47.3925
   lon: 8.04422
 
 - name: Solothurn
   region: Aargau/Solothurn
+  country: Switzerland
   lat: 47.2079
   lon: 7.53714
 
 - name: Olten
   region: Aargau/Solothurn
+  country: Switzerland
   lat: 47.35
   lon: 7.90329
 
 - name: Baden
   region: Aargau/Solothurn
+  country: Switzerland
   lat: 47.4733
   lon: 8.30592
 
 # Grisons
 - name: Chur
   region: Grisons
+  country: Switzerland
   lat: 46.8499
   lon: 9.53287
 
 - name: Davos
   region: Grisons
+  country: Switzerland
   lat: 46.8043
   lon: 9.83723
 
 - name: Flims
   region: Grisons
+  country: Switzerland
   lat: 46.8371
   lon: 9.28458
 
 - name: Tschiertschen
   region: Grisons
+  country: Switzerland
   lat: 46.8177
   lon: 9.60638
 
 - name: St. Moritz
   api_name: St.+Moritz
   region: Grisons
+  country: Switzerland
   lat: 46.4994
   lon: 9.84327
 
 - name: Arosa
   region: Grisons
+  country: Switzerland
   lat: 46.7779
   lon: 9.67621
 
 - name: Disentis
   region: Grisons
+  country: Switzerland
   lat: 46.7034
   lon: 8.8509
 
 - name: Läntahütte
   region: Grisons
+  country: Switzerland
   lat: 46.5415
   lon: 9.0419
 
 # Basilea
 - name: Basel
   region: Basilea
+  country: Switzerland
   lat: 47.5584
   lon: 7.57327
 
 - name: Liestal
   region: Basilea
+  country: Switzerland
   lat: 47.485
   lon: 7.732
 
 # Ticino
 - name: Locarno
   region: Ticino
+  country: Switzerland
   lat: 46.1709
   lon: 8.79953
 
 - name: Lugano
   region: Ticino
+  country: Switzerland
   lat: 46.0101
   lon: 8.96004
 
 - name: Bellinzona
   region: Ticino
+  country: Switzerland
   lat: 46.1928
   lon: 9.01703
 
 - name: Airolo
   region: Ticino
+  country: Switzerland
   lat: 46.5285
   lon: 8.61189
   
 # Glarus
 - name: Elm
   region: Glarus
+  country: Switzerland
   lat: 46.919
   lon: 9.17242
 
 - name: Braunwald
   region: Glarus
+  country: Switzerland
   lat: 46.9416
   lon: 8.99643
 
 # Romandie
 - name: Lausanne
   region: Romandie
+  country: Switzerland
   lat: 46.516
   lon: 6.63282
 
 - name: Fribourg
   region: Romandie
+  country: Switzerland
   lat: 46.8024 
   lon: 7.15128
 
 - name: Delemont
   api_name: Del%C3%A9mont
   region: Romandie
+  country: Switzerland
   lat: 47.3649
   lon: 7.34453
 
 - name: Montreux
   region: Romandie
+  country: Switzerland
   lat: 46.433
   lon: 6.91143
 
 - name: Geneva
   api_name: Gen%C3%A8ve 
   region: Romandie
+  country: Switzerland
   lat: 46.2022
   lon: 6.14569
 
 - name: Neuchatel
   api_name: Neuch%C3%A2tel
   region: Romandie
+  country: Switzerland
   lat: 46.9918
   lon: 6.931
 
 # Central Switzerland
 - name: Zug
   region: Central Switzerland
+  country: Switzerland
   lat: 47.1724
   lon: 8.51745
 
 - name: Luzern
   region: Central Switzerland
+  country: Switzerland
   lat: 47.0505
   lon: 8.30635
 
 - name: Stoos
   region: Central Switzerland
+  country: Switzerland
   lat: 46.9767
   lon: 8.66323
 
 - name: Andermatt
   region: Central Switzerland
+  country: Switzerland
   lat: 46.6357
   lon: 8.59388
 
 - name: Engelberg
   region: Central Switzerland
+  country: Switzerland
   lat: 46.8211
   lon: 8.40133
 
 # Valais
 - name: Sitten
   region: Valais
+  country: Switzerland
   lat: 46.2274
   lon: 7.35559
 
 - name: Zermatt
   region: Valais
+  country: Switzerland
   lat: 46.02
   lon: 7.74863
 
 - name: Saas Fee
   region: Valais
+  country: Switzerland
   lat: 46.1081
   lon: 7.92741
 
 - name: Crans-Montana
   region: Valais
+  country: Switzerland
   lat: 46.3132
   lon: 7.47914
 
 - name: Bettmeralp
   region: Valais
+  country: Switzerland
   lat: 46.3902
   lon: 8.06254
 
 # Canton Berne
 - name: Bern
   region: Canton Berne
+  country: Switzerland
   lat: 46.9481
   lon: 7.44744
 
 - name: Thun
   region: Canton Berne
+  country: Switzerland
   lat: 46.7512
   lon: 7.62166
 
 - name: Interlaken
   region: Canton Berne
+  country: Switzerland
   lat: 46.6839
   lon: 7.86638
 
 - name: Grindelwald
   region: Canton Berne
+  country: Switzerland
   lat: 46.624
   lon: 8.03601
 
 - name: Adelboden
   region: Canton Berne
+  country: Switzerland
   lat: 46.4914
   lon: 7.56031
 
 - name: Biel-Bienne
   api_name: Biel%2FBienne
   region: Canton Berne
+  country: Switzerland
   lat: 47.1371
   lon: 7.24608
 
 # France
 - name: Chamonix-Mont-Blanc
-  region: France
+  region: Auvergne-Rhône-Alpes
+  country: France
   lat: 45.9238
   lon: 6.86933
 
 - name: Salin-de-Giraud
-  region: France
+  region: "Provence-Alpes-Côte d'Azur"
+  country: France
   lat: 43.4138
   lon: 4.73202
 
 - name: Biscarrosse
-  region: France
+  region: Nouvelle-Aquitaine
+  country: France
   lat: 44.3945
   lon: -1.16721
 
 # Japan
 - name: Niseko
   api_name: Niseko+Town
-  region: Japan
+  region: Hokkaido
+  country: Japan
   lat: 42.7787
   lon: 140.669
 
 - name: Hakuba
-  region: Japan
+  region: Chubu
+  country: Japan
   lat: 36.6982
   lon: 137.862
