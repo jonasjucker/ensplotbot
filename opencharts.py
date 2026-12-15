@@ -20,12 +20,15 @@ class RateLimited(ValueError):
 class RateLimiter:
     """Spaces API requests and pauses them after a 429.
 
-    The API allows about 12 requests per minute (measured in Dec 2026).
+    The API allows 14 requests in any 60 seconds and sends no rate-limit
+    headers (measured in Dec 2026: the 15th request within a rolling minute
+    gets a 429, the block ends once the oldest request is a minute old).
+    5 s spacing (12 per minute) held without 429s and leaves a margin.
     One instance is shared by everything that runs in the background, so
     the budget is not exceeded when several map sets are built.
     """
 
-    def __init__(self, min_interval=6, cooldown=120):
+    def __init__(self, min_interval=5, cooldown=60):
         self._min_interval = min_interval
         self._cooldown = cooldown
         self._lock = threading.Lock()

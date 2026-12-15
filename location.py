@@ -11,12 +11,13 @@ class PlotSet:
 
 class APILocation():
 
-    def __init__(self, name, lat, lon, region, api_name=None):
+    def __init__(self, name, lat, lon, region, country=None, api_name=None):
         self.name = name
         self.api_name = name if api_name is None else api_name
         self.lat = lat
         self.lon = lon
         self.region = region
+        self.country = country
         # newest run with all meteograms on disk
         self.ready = None
         # newest run sent to subscribers, None until the first set is ready

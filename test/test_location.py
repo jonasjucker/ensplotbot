@@ -30,6 +30,8 @@ def test_station_config_has_valid_entries(station_config):
             station['lon'], float), f'{station["lon"]} is not a float'
         assert 'region' in station and isinstance(
             station['region'], str), f'{station["region"]} is not a string'
+        assert 'country' in station and isinstance(
+            station['country'], str), f'{station["name"]} has no country'
 
 
 def test_station_config_has_valid_region(station_config):
@@ -41,6 +43,28 @@ def test_station_config_has_valid_region(station_config):
     for station in station_config:
         assert station[
             'region'] in regions, f"{station['region']} is not a valid region"
+
+
+def test_station_config_has_valid_country(station_config):
+    for station in station_config:
+        assert station['country'] in [
+            'Switzerland', 'France', 'Japan'
+        ], f"{station['country']} is not a valid country"
+
+
+def test_each_region_is_in_one_country(station_config):
+    country_of_region = {}
+    for station in station_config:
+        country = country_of_region.setdefault(station['region'],
+                                               station['country'])
+        assert country == station['country'], (
+            f"{station['region']} is in {country} and {station['country']}")
+
+
+def test_country_does_not_clash_with_station_name(station_config):
+    names = {station['name'] for station in station_config}
+    countries = {station['country'] for station in station_config}
+    assert not names & countries
 
 
 def test_station_config_has_no_conflict_with_name_and_region(station_config):
@@ -82,5 +106,7 @@ def test_map_regions_do_not_clash_with_stations(station_config):
         map_names = {r['name'] for r in yaml.safe_load(file)['regions']}
     names = {s['name'] for s in station_config}
     regions = {s['region'] for s in station_config}
+    countries = {s['country'] for s in station_config}
     assert not map_names & names
     assert not map_names & regions
+    assert not map_names & countries
