@@ -324,20 +324,23 @@ def test_one_time_request(bot, ecmwf, telegram):
 
 def test_station_name_with_regex_characters(bot, ecmwf, telegram):
     ecmwf.make_ready('St. Gallen')
-    Chat(bot).send('/plots', 'Switzerland', 'Eastern Switzerland', 'St. Gallen')
+    Chat(bot).send('/plots', 'Switzerland', 'Eastern Switzerland',
+                   'St. Gallen')
     assert telegram.send_photo.call_count == 3
 
 
 def test_new_command_restarts_conversation(bot, db, ecmwf, telegram):
     ecmwf.make_ready('Bern')
     # /subscribe is left half way, /plots must win
-    Chat(bot).send('/subscribe', '/plots', 'Switzerland', 'Canton Berne', 'Bern')
+    Chat(bot).send('/subscribe', '/plots', 'Switzerland', 'Canton Berne',
+                   'Bern')
     db.add_subscription.assert_not_called()
     assert telegram.send_photo.call_count == 3
 
 
 def test_cancel_ends_conversation(bot, db, telegram):
-    Chat(bot).send('/subscribe', 'Switzerland', 'Canton Berne', '/cancel', 'Bern')
+    Chat(bot).send('/subscribe', 'Switzerland', 'Canton Berne', '/cancel',
+                   'Bern')
     db.add_subscription.assert_not_called()
     assert 'Bye! I hope we can talk again some day.' in texts(telegram)
     assert texts(telegram)[-1].startswith('This selection has expired')
@@ -349,7 +352,8 @@ def test_cancel_without_conversation(bot, telegram):
 
 
 def test_unexpected_answer_keeps_conversation(bot, db, telegram):
-    Chat(bot).send('/subscribe', 'Switzerland', 'Canton Berne', 'Paris', 'Bern')
+    Chat(bot).send('/subscribe', 'Switzerland', 'Canton Berne', 'Paris',
+                   'Bern')
     assert 'Please choose one of the buttons, or type /cancel.' in texts(
         telegram)
     db.add_subscription.assert_called_once_with('Bern', 42)
@@ -436,8 +440,8 @@ def test_request_for_missing_plots_starts_worker_with_priority(
 
 
 def test_request_twice_is_sent_once(bot, ecmwf, telegram):
-    Chat(bot).send('/plots', 'Switzerland', 'Canton Berne', 'Bern', '/plots', 'Switzerland', 'Canton Berne',
-                   'Bern')
+    Chat(bot).send('/plots', 'Switzerland', 'Canton Berne', 'Bern', '/plots',
+                   'Switzerland', 'Canton Berne', 'Bern')
     ecmwf.make_ready('Bern')
     asyncio.run(bot._deliver())
     assert telegram.send_photo.call_count == 3

@@ -13,14 +13,12 @@ from telegram.ext import (CommandHandler, MessageHandler, Application, filters,
 
 from logger_config import logger
 
-from constants import (TIMEOUT_IN_SEC, STATION_SELECT_ONE_TIME,
-                       STATION_SELECT_SUBSCRIBE, ONE_TIME, SUBSCRIBE,
-                       UNSUBSCRIBE, MAP_ONE_TIME, MAP_SUBSCRIBE,
-                       MAP_UNSUBSCRIBE, COUNTRY_SELECT_ONE_TIME,
-                       COUNTRY_SELECT_SUBSCRIBE, VALID_SUMMARY_INTERVALS,
-                       BOT_DEFAULT_USER_ID, PREFETCH_INTERVAL,
-                       DELIVER_INTERVAL, PLOTS_REQUEST_TIMEOUT,
-                       MAPS_REQUEST_TIMEOUT)
+from constants import (
+    TIMEOUT_IN_SEC, STATION_SELECT_ONE_TIME, STATION_SELECT_SUBSCRIBE,
+    ONE_TIME, SUBSCRIBE, UNSUBSCRIBE, MAP_ONE_TIME, MAP_SUBSCRIBE,
+    MAP_UNSUBSCRIBE, COUNTRY_SELECT_ONE_TIME, COUNTRY_SELECT_SUBSCRIBE,
+    VALID_SUMMARY_INTERVALS, BOT_DEFAULT_USER_ID, PREFETCH_INTERVAL,
+    DELIVER_INTERVAL, PLOTS_REQUEST_TIMEOUT, MAPS_REQUEST_TIMEOUT)
 
 PLOTS, MAPS = 'plots', 'maps'
 
@@ -561,8 +559,9 @@ class PlotBot:
                                                       update.message.text)
 
     async def _send_stations(self, update: Update, region) -> int:
-        await self._send_keyboard(
-            update, self._get_station_names_for_region(region), 'station')
+        await self._send_keyboard(update,
+                                  self._get_station_names_for_region(region),
+                                  'station')
         return ONE_TIME
 
     async def _send_unsubscribed_stations(self, update: Update, region) -> int:
