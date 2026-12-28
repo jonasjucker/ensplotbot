@@ -349,3 +349,10 @@
   country: Argentina
   lat: -41.1456
   lon: -71.3082
+
+# Chile
+- name: Coyhaique
+  region: Aysén
+  country: Chile
+  lat: -45.5752
+  lon: -72.0662
