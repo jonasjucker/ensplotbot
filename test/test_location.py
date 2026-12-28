@@ -39,17 +39,31 @@ def test_station_config_has_valid_region(station_config):
         'Grisons', 'Glarus', 'Zurich', 'Basilea', 'Ticino', "Romandie",
         "Central Switzerland", "Valais", "Canton Berne", "Eastern Switzerland",
         "Aargau/Solothurn", "Auvergne-Rhône-Alpes",
-        "Provence-Alpes-Côte d'Azur", "Nouvelle-Aquitaine", "Hokkaido", "Chubu"
+        "Provence-Alpes-Côte d'Azur", "Nouvelle-Aquitaine", "Hokkaido", "Chubu",
+        "Patagonia"
     ]
     for station in station_config:
         assert station[
             'region'] in regions, f"{station['region']} is not a valid region"
 
 
+def test_san_carlos_de_bariloche_station(station_config):
+    station = next(s for s in station_config
+                   if s['name'] == 'San Carlos de Bariloche')
+    assert station == {
+        'name': 'San Carlos de Bariloche',
+        'api_name': 'San+Carlos+de+Bariloche',
+        'region': 'Patagonia',
+        'country': 'Argentina',
+        'lat': -41.1456,
+        'lon': -71.3082,
+    }
+
+
 def test_station_config_has_valid_country(station_config):
     for station in station_config:
         assert station['country'] in [
-            'Switzerland', 'France', 'Japan'
+            'Switzerland', 'France', 'Japan', 'Argentina'
         ], f"{station['country']} is not a valid country"
 
 
