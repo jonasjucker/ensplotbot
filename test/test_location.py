@@ -39,8 +39,8 @@ def test_station_config_has_valid_region(station_config):
         'Grisons', 'Glarus', 'Zurich', 'Basilea', 'Ticino', "Romandie",
         "Central Switzerland", "Valais", "Canton Berne", "Eastern Switzerland",
         "Aargau/Solothurn", "Auvergne-Rhône-Alpes",
-        "Provence-Alpes-Côte d'Azur", "Nouvelle-Aquitaine", "Hokkaido", "Chubu",
-        "Patagonia", "Aysén"
+        "Provence-Alpes-Côte d'Azur", "Nouvelle-Aquitaine", "Hokkaido",
+        "Chubu", "Patagonia", "Aysén"
     ]
     for station in station_config:
         assert station[
