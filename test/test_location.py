@@ -40,7 +40,7 @@ def test_station_config_has_valid_region(station_config):
         "Central Switzerland", "Valais", "Canton Berne", "Eastern Switzerland",
         "Aargau/Solothurn", "Auvergne-Rhône-Alpes",
         "Provence-Alpes-Côte d'Azur", "Nouvelle-Aquitaine", "Hokkaido", "Chubu",
-        "Patagonia"
+        "Patagonia", "Aysén"
     ]
     for station in station_config:
         assert station[
@@ -60,10 +60,21 @@ def test_san_carlos_de_bariloche_station(station_config):
     }
 
 
+def test_coyhaique_station(station_config):
+    station = next(s for s in station_config if s['name'] == 'Coyhaique')
+    assert station == {
+        'name': 'Coyhaique',
+        'region': 'Aysén',
+        'country': 'Chile',
+        'lat': -45.5752,
+        'lon': -72.0662,
+    }
+
+
 def test_station_config_has_valid_country(station_config):
     for station in station_config:
         assert station['country'] in [
-            'Switzerland', 'France', 'Japan', 'Argentina'
+            'Switzerland', 'France', 'Japan', 'Argentina', 'Chile'
         ], f"{station['country']} is not a valid country"
 
 
